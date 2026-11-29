@@ -1,4 +1,4 @@
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 
 import { alert } from '../components/Dialogs';
+import { McpSection } from '../components/McpServers';
 import { Group, SectionTitle } from '../components/SettingsControls';
 import { Sheet } from '../components/Sheet';
 import { m3, mono, radius, space, type } from '../components/theme';
@@ -634,6 +635,12 @@ export default function ToolsScreen() {
               {data.custom.length ? (
                 <Button title="Export" icon="tray-arrow-up" variant="text" onPress={exportTools} />
               ) : null}
+              <Button
+                title="Browse ready-made"
+                icon="storefront-outline"
+                variant="text"
+                onPress={() => router.push({ pathname: '/browse', params: { tab: 'tools' } })}
+              />
             </View>
           ) : null}
         </Group>
@@ -642,6 +649,8 @@ export default function ToolsScreen() {
             Your tools work in projects (on this PC or a linked computer), not in plain chats.
           </Text>
         ) : null}
+
+        <McpSection client={client} />
 
         <SectionTitle title="Built-in tools" />
         <Group>
