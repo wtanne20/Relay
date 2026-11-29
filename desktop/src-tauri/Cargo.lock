@@ -3476,7 +3476,7 @@ dependencies = [
 
 [[package]]
 name = "relay-desktop"
-version = "1.0.16"
+version = "1.0.17"
 dependencies = [
  "anyhow",
  "relay",
