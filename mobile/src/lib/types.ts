@@ -222,6 +222,8 @@ export interface Draft {
   reasoning: string;
   /** Tool calls the model is still writing (for showing file edits live). */
   tool_calls?: DraftCall[];
+  /** How far the model has read the prompt (new tokens), until it writes. */
+  prompt?: { done: number; total: number };
 }
 
 export type ServerEvent =
@@ -240,6 +242,7 @@ export type ServerEvent =
   | { type: 'status'; status: SessionStatus; error: string | null }
   | { type: 'text_delta'; text: string }
   | { type: 'reasoning_delta'; text: string }
+  | { type: 'prompt_progress'; done: number; total: number }
   | { type: 'tool_call_delta'; index: number; name: string; text: string }
   | { type: 'tool_call'; id: string; name: string; arguments: string }
   | {

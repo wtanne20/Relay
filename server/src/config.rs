@@ -247,7 +247,9 @@ pub struct LlamaConfig {
     pub port: u16,
     /// Context window in tokens (-c).
     pub context_size: u32,
-    /// Layers offloaded to the GPU (-ngl); 99 = all.
+    /// Layers offloaded to the GPU (-ngl). 99 or more means as many as fit:
+    /// Relay leaves -ngl out so llama-server's --fit can place the model,
+    /// keeping it off shared GPU memory, which is many times slower.
     pub gpu_layers: u32,
     /// "on", "off" or "auto" (--flash-attn).
     pub flash_attn: String,
@@ -365,13 +367,14 @@ impl LlamaConfig {
     }
 
     /// llama-server arguments other than -m and --port (Relay adds those).
-    /// Defaults: --jinja -ngl 99 -c 65536 --flash-attn on --cache-type-k q8_0
-    /// --cache-type-v q8_0 ... --host 127.0.0.1
+    /// Defaults: --jinja -c 65536 --flash-attn on --cache-type-k q8_0
+    /// --cache-type-v q8_0. -ngl is only passed below 99 (see `gpu_layers`).
     pub fn server_args(&self) -> Vec<String> {
-        let mut a: Vec<String> = vec![
-            "--jinja".into(),
-            "-ngl".into(),
-            self.gpu_layers.to_string(),
+        let mut a: Vec<String> = vec!["--jinja".into()];
+        if self.gpu_layers < ALL_GPU_LAYERS {
+            a.extend(["-ngl".into(), self.gpu_layers.to_string()]);
+        }
+        a.extend([
             "-c".into(),
             self.context_size.to_string(),
             "--flash-attn".into(),
@@ -380,11 +383,14 @@ impl LlamaConfig {
             self.cache_type_k.clone(),
             "--cache-type-v".into(),
             self.cache_type_v.clone(),
-        ];
+        ]);
         a.extend(self.extra_args.iter().cloned());
         a
     }
 }
+
+/// `gpu_layers` at or above this means "as many as fit" (the default).
+pub const ALL_GPU_LAYERS: u32 = 99;
 
 pub const LLAMA_SERVER_EXE: &str = if cfg!(windows) {
     "llama-server.exe"
@@ -825,8 +831,19 @@ mod tests {
         let args = LlamaConfig::default().server_args().join(" ");
         assert_eq!(
             args,
-            "--jinja -ngl 99 -c 65536 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0"
+            "--jinja -c 65536 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0"
         );
+    }
+
+    #[test]
+    fn fewer_gpu_layers_are_passed_on() {
+        let mut l = LlamaConfig {
+            gpu_layers: 20,
+            ..Default::default()
+        };
+        assert!(l.server_args().join(" ").starts_with("--jinja -ngl 20 -c "));
+        l.gpu_layers = 999;
+        assert!(!l.server_args().contains(&"-ngl".to_string()));
     }
 
     #[test]
