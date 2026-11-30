@@ -23,8 +23,8 @@ import androidx.core.app.RemoteInput
  */
 object Notifier {
   const val CHANNEL_EVENTS = "tasks"
-  /** The agent's progress updates: quiet, in the shade. */
-  const val CHANNEL_PROGRESS = "task_progress"
+  /** The agent's progress updates: they pop up like the rest. */
+  const val CHANNEL_PROGRESS = "agent_updates"
   const val PREFS = "relay_watch"
   /** A notice the watcher already showed within this window isn't repeated. */
   private const val TOLD_WINDOW_MS = 6L * 60 * 60 * 1000
@@ -41,9 +41,8 @@ object Notifier {
     }
     if (m.getNotificationChannel(CHANNEL_PROGRESS) == null) {
       m.createNotificationChannel(
-        NotificationChannel(CHANNEL_PROGRESS, "Progress", NotificationManager.IMPORTANCE_LOW).apply {
+        NotificationChannel(CHANNEL_PROGRESS, "Agent updates", NotificationManager.IMPORTANCE_HIGH).apply {
           description = "How a long task is going, when the agent says"
-          setShowBadge(false)
         },
       )
     }
@@ -64,9 +63,6 @@ object Notifier {
   private const val KEY_ANSWER_URL = "answer_url"
   private const val KEY_ANSWER_TOKEN = "answer_token"
 
-  /** An update the watcher showed in its own notification. */
-  fun rememberUpdate(ctx: Context, sessionId: String) = remember(ctx, sessionId, "update")
-
   fun updateId(sessionId: String) = "$sessionId:update".hashCode()
   fun questionId(questionId: String) = "question:$questionId".hashCode()
 
@@ -80,8 +76,8 @@ object Notifier {
 
   /**
    * An update the agent sent while it works ("Copied 40 of 100 files"),
-   * with a progress bar when it gave a percentage. A chat's updates replace
-   * each other, quietly.
+   * with a progress bar when it gave a percentage. Each one pops up; a
+   * chat's updates replace each other instead of piling up.
    */
   fun tellUpdate(ctx: Context, scheme: String, sessionId: String, project: String, title: String, message: String, progress: Int?) {
     remember(ctx, sessionId, "update")
@@ -94,10 +90,15 @@ object Notifier {
       .setContentText(message)
       .setStyle(NotificationCompat.BigTextStyle().bigText(message))
       .setSubText(project.ifBlank { null })
-      .setOnlyAlertOnce(true)
-      .setSilent(true)
-      .setPriority(NotificationCompat.PRIORITY_LOW)
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setPublicVersion(
+        NotificationCompat.Builder(ctx, CHANNEL_PROGRESS)
+          .setSmallIcon(icon(ctx))
+          .setContentTitle(heading)
+          .setSubText(project.ifBlank { null })
+          .build(),
+      )
       .setAutoCancel(true)
       .setContentIntent(openChat(ctx, scheme, sessionId))
     if (progress != null) b.setProgress(100, progress.coerceIn(0, 100), false)

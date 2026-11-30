@@ -880,7 +880,7 @@ servers.
 The agent's own notifications (the `notify` tool, on by default under `agent.tools.notify`) are notices too:
 `status` `update` with an optional `progress` (0 to 100), and `question` with `replies` (up to three), `question_id`
 and, once settled, `answer` (`""` when nobody answered in time). Its `done` note replaces the usual summary and title of
-the run's `done` notice. The desktop app shows these as system notifications while its window isn't in front.
+the run's `done` notice.
 
 `GET /notices?session={id}` gives only the newest notice about one chat: `{"session_id": "…", "notices": [ … ]}`
 (empty when there is none). The watcher uses it to wait for a finished chat's summary before it notifies.

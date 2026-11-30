@@ -337,13 +337,6 @@ impl Notification {
             v["categoryId"] = json!("question");
             v["data"]["question_id"] = json!(id);
         }
-        if self.status == "update" {
-            // Updates are quiet; only questions and endings make a sound.
-            if let Some(o) = v.as_object_mut() {
-                o.remove("sound");
-            }
-            v["priority"] = json!("default");
-        }
         v
     }
 }

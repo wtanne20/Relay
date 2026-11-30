@@ -82,7 +82,7 @@ Source: "..\server\skills\*"; DestDir: "{app}\skills"; Excludes: "__pycache__,*.
 Type: filesandordirs; Name: "{app}\skills"
 
 [Icons]
-Name: "{group}\Relay"; Filename: "{app}\relay-desktop.exe"; WorkingDir: "{app}"; Comment: "Chat with your coding agents and manage projects"; AppUserModelID: "com.example.relay.desktop"
+Name: "{group}\Relay"; Filename: "{app}\relay-desktop.exe"; WorkingDir: "{app}"; Comment: "Chat with your coding agents and manage projects"
 Name: "{group}\Relay data folder"; Filename: "{localappdata}\Relay"; Comment: "Settings, logs, models and chat history"
 Name: "{group}\Uninstall Relay"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Relay"; Filename: "{app}\relay-desktop.exe"; WorkingDir: "{app}"; Tasks: desktopicon
