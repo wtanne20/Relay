@@ -24,6 +24,8 @@
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod notices;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -286,6 +288,7 @@ fn main() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
+        .plugin(tauri_plugin_notification::init())
         .manage(Desktop {
             data_dir,
             config_path,
@@ -328,6 +331,8 @@ fn main() {
             if !start_hidden {
                 show_window(app.handle());
             }
+            // Task notifications while the window is in the tray or behind others.
+            tauri::async_runtime::spawn(notices::watch(app.handle().clone()));
             Ok(())
         })
         .on_window_event(|window, event| {

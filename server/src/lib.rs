@@ -18,6 +18,7 @@ pub mod link;
 pub mod mcp;
 pub mod migrate;
 pub mod mockup;
+pub mod notify;
 pub mod model_manager;
 pub mod model_updates;
 pub mod process_guard;

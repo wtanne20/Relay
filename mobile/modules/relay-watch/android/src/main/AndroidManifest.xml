@@ -8,5 +8,8 @@
       android:name="expo.modules.relaywatch.WatchService"
       android:exported="false"
       android:foregroundServiceType="remoteMessaging" />
+    <receiver
+      android:name="expo.modules.relaywatch.AnswerReceiver"
+      android:exported="false" />
   </application>
 </manifest>

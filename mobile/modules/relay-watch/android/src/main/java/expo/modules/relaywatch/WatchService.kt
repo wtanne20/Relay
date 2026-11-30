@@ -81,6 +81,9 @@ class WatchService : Service() {
   private val waiting = HashMap<String, Waiting>()
   /** Approval notifications still showing: tool call id -> notification id. */
   private val asking = HashMap<String, Int>()
+  /** The agent's latest update in each running chat: its message and percent done. */
+  private data class Update(val message: String, val progress: Int?)
+  private val updates = HashMap<String, Update>()
   private var idlePolls = 0
   private var lastReached = System.currentTimeMillis()
 
@@ -119,6 +122,7 @@ class WatchService : Service() {
       baseUrl = url.trimEnd('/')
       token = tok
       scheme = intent.getStringExtra(EXTRA_SCHEME) ?: "relay"
+      Notifier.saveServer(this, baseUrl, token)
       idlePolls = 0
       lastReached = System.currentTimeMillis()
       // The chat that just started counts as running even if it finishes
@@ -166,10 +170,15 @@ class WatchService : Service() {
     summaries()
     val now = System.currentTimeMillis()
     var running: List<Chat> = emptyList()
+    var runningIds: List<String> = emptyList()
     var finishing = 0
+    var update: Update? = null
     synchronized(lock) {
       if (reached) lastReached = now
       running = chats.values.filter { it.status == "running" }
+      runningIds = chats.filterValues { it.status == "running" }.keys.toList()
+      updates.keys.retainAll(runningIds.toSet())
+      if (runningIds.size == 1) update = updates[runningIds[0]]
       finishing = waiting.size
       if (running.isEmpty() && finishing == 0) idlePolls++ else idlePolls = 0
     }
@@ -183,7 +192,10 @@ class WatchService : Service() {
       running.size == 1 -> "Working: ${running[0].title.ifBlank { "a chat" }}"
       else -> "${running.size} chats working"
     }
-    manager().notify(ONGOING_ID, ongoing(text))
+    // The agent's latest update shows in the working notification itself,
+    // with a progress bar when it gave a percentage.
+    val u = update.takeIf { reached }
+    manager().notify(ONGOING_ID, ongoing(if (u != null) "${running[0].title.ifBlank { "Working" }}: ${u.message}" else text, u?.progress))
     handler?.postDelayed({ poll() }, POLL_MS)
   }
 
@@ -270,7 +282,30 @@ class WatchService : Service() {
         val ev = try { JSONObject(text) } catch (e: Exception) { return }
         val approval = when (ev.optString("type")) {
           "approval_request" -> ev.optJSONObject("approval")
-          "hello" -> ev.optJSONObject("pending_approval")
+          "hello" -> {
+            ask(id, ev.optJSONObject("pending_question"))
+            ev.optJSONObject("pending_approval")
+          }
+          "notify" -> {
+            if (ev.optString("kind") == "update") {
+              val progress = if (ev.has("progress") && !ev.isNull("progress")) ev.optInt("progress") else null
+              val message = ev.optString("message")
+              synchronized(lock) { updates[id] = Update(message, progress) }
+              // Shown in the working notification on the next check (a few
+              // seconds); remembered so the periodic check-in doesn't repeat it.
+              Notifier.rememberUpdate(this@WatchService, id)
+            }
+            null
+          }
+          "question" -> {
+            ask(id, ev.optJSONObject("question"))
+            null
+          }
+          "question_answered" -> {
+            val q = ev.optString("id")
+            if (q.isNotEmpty()) Notifier.clearQuestion(this@WatchService, q)
+            null
+          }
           "approval_resolved" -> {
             // Answered somewhere else (the app, the PC): take the question away.
             val done = ev.optString("tool_call_id")
@@ -350,6 +385,16 @@ class WatchService : Service() {
     }
   }
 
+  /** Shows a question from the agent, with its quick replies. */
+  private fun ask(id: String, q: JSONObject?) {
+    val qid = q?.optString("id").orEmpty()
+    if (qid.isEmpty()) return
+    val c = synchronized(lock) { chats[id] } ?: Chat("running", "", "")
+    val arr = q!!.optJSONArray("replies")
+    val replies = (0 until (arr?.length() ?: 0)).map { arr!!.optString(it) }.filter { it.isNotBlank() }
+    Notifier.tellQuestion(this, scheme, id, c.project, q.optString("title").ifBlank { c.title }, q.optString("message"), replies, qid)
+  }
+
   /** The question and its gist (the command, file or address) for a call. */
   private fun describe(approval: JSONObject): Pair<String, String> {
     val args = try { JSONObject(approval.optString("arguments")) } catch (e: Exception) { JSONObject() }
@@ -423,7 +468,7 @@ class WatchService : Service() {
     if (baseUrl.isEmpty()) stopSelf()
   }
 
-  private fun ongoing(text: String): Notification {
+  private fun ongoing(text: String, progress: Int? = null): Notification {
     val launch = packageManager.getLaunchIntentForPackage(packageName)
     val pi = launch?.let { PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
     return NotificationCompat.Builder(this, CHANNEL_WORKING)
@@ -435,6 +480,7 @@ class WatchService : Service() {
       .setSilent(true)
       .setPriority(NotificationCompat.PRIORITY_LOW)
       .setContentIntent(pi)
+      .apply { if (progress != null) setProgress(100, progress.coerceIn(0, 100), false) }
       .build()
   }
 

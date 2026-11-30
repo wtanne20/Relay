@@ -24,8 +24,20 @@ export function configureNotificationHandler() {
     { identifier: DENY_ACTION, buttonTitle: 'Deny', options: { opensAppToForeground: false, isDestructive: true } },
     { identifier: APPROVE_ACTION, buttonTitle: 'Allow', options: { opensAppToForeground: false } },
   ]).catch(() => undefined);
+  // A Reply box on the agent's questions (the quick replies themselves stay
+  // on the PC, so they aren't in a push).
+  Notifications.setNotificationCategoryAsync(QUESTION_CATEGORY, [
+    {
+      identifier: REPLY_ACTION,
+      buttonTitle: 'Reply',
+      textInput: { submitButtonTitle: 'Send', placeholder: 'Your answer' },
+      options: { opensAppToForeground: false },
+    },
+  ]).catch(() => undefined);
 }
 
+export const QUESTION_CATEGORY = 'question';
+export const REPLY_ACTION = 'reply';
 export const APPROVAL_CATEGORY = 'approval';
 export const APPROVE_ACTION = 'approve';
 export const DENY_ACTION = 'deny';
@@ -39,6 +51,20 @@ export async function answerFromNotification(
   response: Notifications.NotificationResponse,
 ): Promise<boolean> {
   const action = response.actionIdentifier;
+  if (action === REPLY_ACTION) {
+    const data = response.notification.request.content.data as
+      | { session_id?: unknown; question_id?: unknown }
+      | undefined;
+    const text = response.userText?.trim();
+    if (typeof data?.session_id !== 'string' || typeof data?.question_id !== 'string' || !text) return false;
+    try {
+      await client.answerQuestion(data.session_id, data.question_id, text);
+    } catch {
+      // No longer waiting, or the PC is out of reach: the chat shows it when opened.
+    }
+    Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => undefined);
+    return true;
+  }
   if (action !== APPROVE_ACTION && action !== DENY_ACTION) return false;
   const data = response.notification.request.content.data as
     | { session_id?: unknown; tool_call_id?: unknown }

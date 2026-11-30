@@ -37,6 +37,7 @@ class NoticeWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
       // Another PC: start from its newest notice instead of an old id.
       if (changed) e.remove(KEY_LAST)
       e.apply()
+      Notifier.saveServer(ctx, url, token)
       val req = PeriodicWorkRequestBuilder<NoticeWorker>(15, TimeUnit.MINUTES)
         .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
         .build()
@@ -74,14 +75,39 @@ class NoticeWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
         val list = body.optJSONArray("notices")
         var newest = body.optLong("last_id", last)
         if (last >= 0 && list != null) {
+          // Only a chat's newest notice in this batch is worth an update.
+          val newestFor = HashMap<String, Int>()
+          for (i in 0 until list.length()) {
+            val sid = list.optJSONObject(i)?.optString("session_id") ?: continue
+            newestFor[sid] = i
+          }
           for (i in 0 until list.length()) {
             val n = list.optJSONObject(i) ?: continue
             newest = maxOf(newest, n.optLong("id", newest))
             val sid = n.optString("session_id")
             val status = n.optString("status")
-            if (sid.isEmpty() || Notifier.recentlyTold(ctx, sid, status)) continue
+            if (sid.isEmpty()) continue
             val summary = if (n.isNull("summary")) null else n.optString("summary")
-            Notifier.tell(ctx, scheme, sid, n.optString("project_name"), n.optString("title"), status, summary)
+            when (status) {
+              // The agent's own notifications (its notify tool).
+              "update" -> {
+                if (newestFor[sid] != i || Notifier.recentlyTold(ctx, sid, "update")) continue
+                val progress = if (n.has("progress") && !n.isNull("progress")) n.optInt("progress") else null
+                Notifier.tellUpdate(ctx, scheme, sid, n.optString("project_name"), n.optString("title"), summary.orEmpty(), progress)
+              }
+              "question" -> {
+                val qid = n.optString("question_id")
+                // Answered (or given up on) already: nothing to ask.
+                if (qid.isEmpty() || n.has("answer")) continue
+                val replies = n.optJSONArray("replies")
+                val choices = (0 until (replies?.length() ?: 0)).map { replies!!.optString(it) }.filter { it.isNotBlank() }
+                Notifier.tellQuestion(ctx, scheme, sid, n.optString("project_name"), n.optString("title"), summary.orEmpty(), choices, qid)
+              }
+              else -> {
+                if (Notifier.recentlyTold(ctx, sid, status)) continue
+                Notifier.tell(ctx, scheme, sid, n.optString("project_name"), n.optString("title"), status, summary)
+              }
+            }
           }
         }
         p.edit().putLong(KEY_LAST, newest).apply()

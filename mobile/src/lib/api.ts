@@ -575,6 +575,14 @@ export class RelayClient {
     );
   }
 
+  /** Answers the agent's question (notify tool). `late`: it had stopped waiting, so the answer went in as a message. */
+  answerQuestion(id: string, questionId: string, answer: string) {
+    return this.request<{ ok: boolean; late: boolean }>('POST', `/sessions/${encodeURIComponent(id)}/answer`, {
+      question_id: questionId,
+      answer,
+    });
+  }
+
   // ----- always-allow rules and activity -----
   approvalRules() {
     return this.request<{ rules: ApprovalRule[] }>('GET', '/approval-rules');

@@ -23,6 +23,7 @@ const TOOL_ICON: Record<string, IconName> = {
   fetch_url: 'web',
   search_documents: 'file-search-outline',
   read_document: 'file-document-outline',
+  notify: 'bell-ring-outline',
 };
 
 export function UserBubble({ message }: { message: Message }) {
@@ -332,6 +333,7 @@ function stepsSummary(calls: ToolCall[]): string {
     'fetch_url',
     'search_documents',
     'read_document',
+    'notify',
   );
   if (n('web_search')) parts.push(`searched the web ${n('web_search') === 1 ? 'once' : `${n('web_search')} times`}`);
   if (n('fetch_url')) parts.push(`read ${plural(n('fetch_url'), 'page')}`);
@@ -346,6 +348,7 @@ function stepsSummary(calls: ToolCall[]): string {
   ).size;
   if (changed) parts.push(`changed ${plural(changed, 'file')}`);
   if (n('list_dir')) parts.push(`listed ${plural(n('list_dir'), 'folder')}`);
+  if (n('notify')) parts.push(`notified you ${n('notify') === 1 ? 'once' : `${n('notify')} times`}`);
   if (calls.length > known) parts.push(plural(calls.length - known, 'other step'));
   const text = parts.join(' · ') || 'Thought process';
   return text.charAt(0).toUpperCase() + text.slice(1);

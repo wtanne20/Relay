@@ -282,6 +282,7 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{id}/stop", post(stop_task))
         .route("/sessions/{id}/steer", post(steer_task))
         .route("/sessions/{id}/approval", post(answer_approval))
+        .route("/sessions/{id}/answer", post(answer_question))
         .route("/approval-rules", get(list_rules).post(add_rule))
         .route("/approval-rules/{id}", axum::routing::delete(delete_rule))
         .route("/activity", get(list_activity).delete(clear_activity))
@@ -2969,6 +2970,31 @@ async fn answer_approval(
     s.agent
         .resolve_approval(&id, &body.tool_call_id, body.decision, note)?;
     Ok(Json(json!({ "ok": true, "rule": saved })))
+}
+
+#[derive(Deserialize)]
+struct QuestionAnswer {
+    question_id: String,
+    answer: String,
+}
+
+/// Answers the agent's question (notify with kind "question"): a quick
+/// reply or a typed answer. One that comes after the agent stopped waiting
+/// still reaches it as a message while the chat works.
+async fn answer_question(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    JsonBody(body): JsonBody<QuestionAnswer>,
+) -> ApiResult<Json<Value>> {
+    let answer: String = body.answer.trim().chars().take(2000).collect();
+    match s.agent.answer_question(&id, &body.question_id, &answer) {
+        Ok(()) => Ok(Json(json!({ "ok": true, "late": false }))),
+        Err(e @ crate::agent::QuestionError::Empty) => Err(ApiError::BadRequest(e.to_string())),
+        Err(e @ crate::agent::QuestionError::NotWaiting) => match s.agent.steer(&id, &answer) {
+            Ok(()) => Ok(Json(json!({ "ok": true, "late": true }))),
+            Err(_) => Err(ApiError::Conflict(e.to_string())),
+        },
+    }
 }
 
 // ---------- approval rules and activity ----------

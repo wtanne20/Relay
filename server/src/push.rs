@@ -65,6 +65,57 @@ impl Pusher {
         self.send_note(project, session_id, session_title, "approval", Some(tool_call_id.to_string()), None);
     }
 
+    /// A notification the agent wrote with its notify tool: an update
+    /// (with its progress) or a question (with its quick replies). Expo
+    /// push carries only the title and kind; the message stays on the PC.
+    pub fn notify_custom(
+        &self,
+        project: &Project,
+        session_id: &str,
+        title: &str,
+        status: &str,
+        message: &str,
+        extra: crate::tasks::NoticeExtra,
+    ) {
+        let (db, pid, pname, sid, t, st, msg, ex) = (
+            self.db.clone(),
+            project.id.clone(),
+            project.name.clone(),
+            session_id.to_string(),
+            title.to_string(),
+            status.to_string(),
+            message.to_string(),
+            extra.clone(),
+        );
+        tokio::spawn(async move {
+            let saved = db
+                .call(move |c| crate::tasks::add_notice_with(c, &st, &pid, &pname, &sid, &t, Some(&msg), &ex))
+                .await;
+            if let Err(e) = saved {
+                tracing::warn!("could not save notice: {e:#}");
+            }
+        });
+        if !self.enabled() {
+            return;
+        }
+        let this = self.clone();
+        let payload = Notification {
+            project_id: project.id.clone(),
+            project_name: project.name.clone(),
+            session_id: session_id.to_string(),
+            session_title: title.to_string(),
+            status: status.to_string(),
+            tool_call_id: None,
+            question_id: extra.question_id,
+            progress: extra.progress,
+        };
+        tokio::spawn(async move {
+            if let Err(e) = this.send(payload).await {
+                tracing::warn!("push notification failed: {e:#}");
+            }
+        });
+    }
+
     fn send_note(
         &self,
         project: &Project,
@@ -105,6 +156,8 @@ impl Pusher {
             session_title: session_title.to_string(),
             status: status.to_string(),
             tool_call_id,
+            question_id: None,
+            progress: None,
         };
         tokio::spawn(async move {
             if let Err(e) = this.send(payload).await {
@@ -149,6 +202,10 @@ pub struct Notification {
     pub status: String,
     /// For an approval: the call to answer from the notification's buttons.
     pub tool_call_id: Option<String>,
+    /// For a question from the agent: its id, to answer from the notification.
+    pub question_id: Option<String>,
+    /// For an update from the agent: its percent done.
+    pub progress: Option<u8>,
 }
 
 /// The status word for a notification's title: "Morning summary · Done".
@@ -158,7 +215,21 @@ pub fn status_label(status: &str) -> &str {
         "error" => "Failed",
         "stopped" => "Stopped",
         "approval" => "Needs approval",
+        "update" => "Update",
+        "question" => "Question",
         other => other,
+    }
+}
+
+/// The title of an update with its progress: "Backup · 40%".
+pub fn update_title(name: &str, progress: Option<u8>) -> String {
+    match progress {
+        Some(p) => {
+            let name = name.trim();
+            let name = if name.is_empty() { "A chat" } else { name };
+            format!("{name} · {p}%")
+        }
+        None => notice_title(name, "update"),
     }
 }
 
@@ -240,7 +311,11 @@ impl Notification {
         // Names and status only: these pass through Expo's servers.
         let mut v = json!({
             "to": token,
-            "title": notice_title(&self.session_title, &self.status),
+            "title": if self.status == "update" {
+                update_title(&self.session_title, self.progress)
+            } else {
+                notice_title(&self.session_title, &self.status)
+            },
             "body": self.project_name,
             "sound": "default",
             "priority": "high",
@@ -255,6 +330,19 @@ impl Notification {
             // The app registers this category with Allow and Deny buttons.
             v["categoryId"] = json!("approval");
             v["data"]["tool_call_id"] = json!(id);
+        }
+        if let Some(id) = &self.question_id {
+            // The app registers this category with a Reply box. The quick
+            // replies are the agent's words, so they don't pass through Expo.
+            v["categoryId"] = json!("question");
+            v["data"]["question_id"] = json!(id);
+        }
+        if self.status == "update" {
+            // Updates are quiet; only questions and endings make a sound.
+            if let Some(o) = v.as_object_mut() {
+                o.remove("sound");
+            }
+            v["priority"] = json!("default");
         }
         v
     }
@@ -273,6 +361,8 @@ mod tests {
             session_title: "Fix build".into(),
             status: "done".into(),
             tool_call_id: None,
+            question_id: None,
+            progress: None,
         };
         let v = n.to_expo("ExponentPushToken[x]");
         assert_eq!(v["title"], "Fix build · Done");
@@ -293,11 +383,39 @@ mod tests {
             session_title: "Fix build".into(),
             status: "approval".into(),
             tool_call_id: Some("call_1".into()),
+            question_id: None,
+            progress: None,
         };
         let v = n.to_expo("t");
         assert_eq!(v["title"], "Fix build · Needs approval");
         assert_eq!(v["categoryId"], "approval");
         assert_eq!(v["data"]["tool_call_id"], "call_1");
+    }
+
+    #[test]
+    fn agent_notifications_keep_the_message_on_the_pc() {
+        let mut n = Notification {
+            project_id: "p".into(),
+            project_name: "Relay".into(),
+            session_id: "s".into(),
+            session_title: "Backup".into(),
+            status: "question".into(),
+            tool_call_id: None,
+            question_id: Some("call_9".into()),
+            progress: None,
+        };
+        let v = n.to_expo("t");
+        assert_eq!(v["title"], "Backup · Question");
+        assert_eq!(v["body"], "Relay");
+        assert_eq!(v["categoryId"], "question");
+        assert_eq!(v["data"]["question_id"], "call_9");
+        n.status = "update".into();
+        n.question_id = None;
+        n.progress = Some(40);
+        let v = n.to_expo("t");
+        assert_eq!(v["title"], "Backup · 40%");
+        assert_eq!(v["body"], "Relay");
+        assert_eq!(update_title("Backup", None), "Backup · Update");
     }
 
     #[test]

@@ -246,6 +246,8 @@ export type ServerEvent =
       last_message_id: number | null;
       draft: Draft | null;
       pending_approval?: PendingApproval | null;
+      /** A question from the agent's notify tool waiting for an answer. */
+      pending_question?: PendingQuestion | null;
       /** Messages sent to steer the running task that it hasn't read yet. */
       steering?: string[];
     }
@@ -273,7 +275,26 @@ export type ServerEvent =
   | { type: 'compacting'; active: boolean }
   | { type: 'loading_model'; active: boolean }
   /** Messages sent while the agent works that it hasn't read yet. */
-  | { type: 'steering'; pending: string[] };
+  | { type: 'steering'; pending: string[] }
+  /** The agent sent a notification (an update, or the note it ends with). */
+  | { type: 'notify'; kind: NotifyKind; title: string; message: string; progress?: number }
+  | { type: 'question'; question: PendingQuestion }
+  | { type: 'question_answered'; id: string; answer: string | null };
+
+export type NotifyKind = 'update' | 'question' | 'done';
+
+/** A question the agent asked with its notify tool; it waits for the answer. */
+export interface PendingQuestion {
+  /** The tool call's id; answers name it. */
+  id: string;
+  title: string;
+  message: string;
+  /** Up to three quick replies. */
+  replies: string[];
+  asked_at: string;
+  /** When the agent stops waiting and carries on without an answer. */
+  until: string;
+}
 
 export interface PendingApproval {
   tool_call_id: string;

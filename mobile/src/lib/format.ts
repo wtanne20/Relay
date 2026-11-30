@@ -76,6 +76,19 @@ export function toolSummary(call: ToolCall, result: Message | undefined, running
       return `${pending ? 'Reading' : 'Read'} ${shorten(basename(path))}${result?.is_error ? ' — failed' : ''}`;
     case 'list_dir':
       return `${pending ? 'Listing' : 'Listed'} ${shorten(path)}${result?.is_error ? ' — failed' : ''}`;
+    case 'notify': {
+      const msg = shorten(typeof a.message === 'string' ? a.message : '');
+      const asks = a.kind === 'question' || (Array.isArray(a.replies) && a.replies.length > 0);
+      if (result?.is_error) return `Notification not sent: ${msg}`;
+      if (asks) {
+        if (pending) return running ? `Asked you: ${msg}` : `Asked you: ${msg} — no answer`;
+        const answer = result.content.match(/^The user answered: (.*)$/s);
+        return answer ? `Asked you: ${msg} — you said “${shorten(answer[1], 40)}”` : `Asked you: ${msg} — no answer`;
+      }
+      if (a.kind === 'done') return `Will tell you it's done: ${msg}`;
+      const pct = typeof a.progress === 'number' ? ` (${Math.round(a.progress)}%)` : '';
+      return `Sent you an update${pct}: ${msg}`;
+    }
     default:
       return `${call.name}${result?.is_error ? ' — failed' : ''}`;
   }

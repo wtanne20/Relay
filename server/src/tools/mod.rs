@@ -81,6 +81,7 @@ pub fn catalog() -> Vec<(&'static str, &'static str)> {
         ("web_search", "Search the web"),
         ("fetch_url", "Read web pages"),
         ("search_documents", "Search your documents (folders you made searchable)"),
+        ("notify", "Send you notifications: progress, questions with quick replies, done"),
     ]
 }
 
@@ -89,6 +90,9 @@ pub fn catalog() -> Vec<(&'static str, &'static str)> {
 pub fn builtin_definitions(name: &str) -> Vec<Value> {
     if name == "search_documents" {
         return crate::knowledge::tool_definitions();
+    }
+    if name == crate::notify::TOOL_NAME {
+        return vec![crate::notify::definition()];
     }
     all_definitions()
         .as_array()

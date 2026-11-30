@@ -134,6 +134,8 @@ pub struct ToolToggles {
     pub fetch_url: bool,
     /// search_documents and read_document (the user's searchable folders).
     pub search_documents: bool,
+    /// notify: progress updates, questions and "done" notifications.
+    pub notify: bool,
 }
 
 impl Default for ToolToggles {
@@ -147,6 +149,7 @@ impl Default for ToolToggles {
             web_search: true,
             fetch_url: true,
             search_documents: true,
+            notify: true,
         }
     }
 }
@@ -162,6 +165,7 @@ impl ToolToggles {
             "web_search" => self.web_search,
             "fetch_url" => self.fetch_url,
             "search_documents" | "read_document" => self.search_documents,
+            "notify" => self.notify,
             _ => false,
         }
     }
