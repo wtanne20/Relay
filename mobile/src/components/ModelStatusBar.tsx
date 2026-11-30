@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { describeError, type RelayClient } from '../lib/api';
+import { gpuFitNotice } from '../lib/gpuFit';
 import type { ModelStatus } from '../lib/types';
 import { m3, radius, space, type } from './theme';
 import { Icon, type IconName } from './ui';
@@ -62,7 +63,12 @@ export function ModelStatusBar({
     detail = error;
   } else if (status) {
     const name = status.model_path.split(/[\\/]/).pop() || 'model';
-    if (status.state === 'ready') {
+    if (status.state === 'ready' && status.gpu_fit) {
+      tone = { bg: m3.warningContainer, fg: m3.onWarningContainer };
+      icon = 'memory';
+      title = `${name}: partly in system memory`;
+      detail = gpuFitNotice(status.gpu_fit);
+    } else if (status.state === 'ready') {
       tone = { bg: m3.successContainer, fg: m3.success };
       icon = 'check-circle-outline';
       title = 'Selected model';
@@ -116,7 +122,7 @@ export function ModelStatusBar({
         <View style={styles.textCol}>
           <Text style={type.titleMedium}>{title}</Text>
           {detail ? (
-            <Text style={type.bodyMedium} numberOfLines={2}>
+            <Text style={type.bodyMedium} numberOfLines={status?.gpu_fit ? 5 : 2}>
               {detail}
             </Text>
           ) : null}

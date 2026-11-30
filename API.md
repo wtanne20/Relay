@@ -72,11 +72,17 @@ Returns a [ModelStatus](#modelstatus).
   "port": 8080,
   "model_path": "C:\\Users\\me\\.lmstudio\\models\\Qwen\\model-Q6_K.gguf",
   "recent_restarts": 0,
-  "since": "2026-11-03T09:13:30.002Z"
+  "since": "2026-11-03T09:13:30.002Z",
+  "gpu_fit": null
 }
 ```
 
 `state` is `starting`, `ready` or `error`.
+
+`gpu_fit` is set when the model doesn't fully fit on the GPU at its context length, so llama.cpp keeps part of it in
+system memory and replies are slower: `{ "gpu_layers": 58, "context_size": 262144, "fits_at_context": 131072 }`.
+`fits_at_context` is the largest context at which the whole model fits, or `null` if none does. Relay checks with
+`llama-fit-params` (next to llama-server) before each launch when `gpu_layers` is 99 or more.
 
 ### `POST /model/restart`
 
@@ -154,9 +160,10 @@ Everything here is saved to `config.toml` on the PC.
   `edit_file`).
 - `agent.thinking` is sent as `chat_template_kwargs.enable_thinking`.
 - `sampling.max_tokens`: `0` means no limit.
-- `llama.*` become llama-server arguments: `-m <model_path> --port <port> --jinja -ngl <gpu_layers>
+- `llama.*` become llama-server arguments: `-m <model_path> --port <port> --jinja [-ngl <gpu_layers>]
   -c <context_size> --flash-attn <flash_attn> --cache-type-k <cache_type_k> --cache-type-v <cache_type_v>
-  <extra_args…> --host 127.0.0.1`.
+  <extra_args…> --host 127.0.0.1`. `gpu_layers` of 99 or more leaves `-ngl` out, so llama-server's `--fit` puts as
+  many layers on the GPU as fit instead of spilling into shared GPU memory.
 
 - `routing`: `{enabled, quick_model, heavy_model, quick_max_words}`. With `enabled` and a `quick_model`, a prompt in a
   chat or project that doesn't pick its own model goes to `quick_model` when it looks like a quick question, and
@@ -1065,6 +1072,16 @@ A piece of the model's thinking (Qwen3 reasoning), streamed separately.
 
 ```json
 { "type": "reasoning_delta", "text": "The user wants me to" }
+```
+
+#### `prompt_progress`
+
+How far the model has read the prompt before it starts writing: `done` of `total` new tokens (tokens llama-server
+already had cached are left out of both). Sent every batch while it reads, which for a long chat on a slow setup
+can take minutes. The running draft in `hello` carries the latest one as `prompt`.
+
+```json
+{ "type": "prompt_progress", "done": 40960, "total": 131072 }
 ```
 
 #### `tool_call` (tool call started)

@@ -43,6 +43,12 @@ pub enum Event {
     ReasoningDelta {
         text: String,
     },
+    /// llama-server is reading the prompt: `done` of `total` new tokens.
+    /// Sent before the first token of a step, when there's a lot to read.
+    PromptProgress {
+        done: u64,
+        total: u64,
+    },
     /// More of a tool call's arguments while the model is still writing
     /// them (for showing file edits live).
     ToolCallDelta {
@@ -154,6 +160,15 @@ pub struct Draft {
     /// Tool calls being written: name and arguments so far.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<DraftCall>,
+    /// How far the model has read the prompt, until it starts writing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<PromptRead>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct PromptRead {
+    pub done: u64,
+    pub total: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1236,6 +1251,10 @@ impl AgentManager {
                     lock(draft).reasoning.push_str(&t);
                     self.emit(&sid, Event::ReasoningDelta { text: t });
                 }
+                llm::Delta::Prompt { done, total } => {
+                    lock(draft).prompt = Some(PromptRead { done, total });
+                    self.emit(&sid, Event::PromptProgress { done, total });
+                }
                 llm::Delta::ToolArgs { index, name, text } => {
                     {
                         let mut d = lock(draft);
@@ -2203,6 +2222,9 @@ pub fn request_body(
         "presence_penalty": s.presence_penalty,
         "chat_template_kwargs": { "enable_thinking": conf.agent.thinking },
         "stream_options": { "include_usage": true },
+        // Progress while llama-server reads a long prompt, so the app can
+        // show something other than a spinner for those minutes.
+        "return_progress": true,
     });
     if tool_defs.as_array().is_some_and(|a| !a.is_empty()) {
         body["tools"] = tool_defs.clone();

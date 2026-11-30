@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-use crate::config::{LlamaConfig, SharedConfig};
+use crate::config::{ALL_GPU_LAYERS, LlamaConfig, SharedConfig};
 use crate::gpu::Gpu;
 use crate::setup::{self, Hardware};
 
@@ -47,6 +47,22 @@ pub struct ModelStatus {
     pub since: String,
     /// 0..1 while downloading llama.cpp during first-run setup.
     pub progress: Option<f32>,
+    /// Set when the model doesn't fully fit on the GPU at this context, so
+    /// part of it runs from system memory and replies are slower.
+    pub gpu_fit: Option<GpuFit>,
+}
+
+/// The model doesn't fully fit in VRAM: llama.cpp keeps some layers in
+/// system memory. Found with llama-fit-params before each launch.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GpuFit {
+    /// Layers on the GPU; the rest run on the CPU from system memory.
+    pub gpu_layers: u32,
+    /// The context length the model was loaded with.
+    pub context_size: u32,
+    /// The largest context at which the whole model fits on the GPU, if any
+    /// does (otherwise a smaller quant is the fix).
+    pub fits_at_context: Option<u32>,
 }
 
 enum Cmd {
@@ -122,6 +138,7 @@ impl ModelManager {
             recent_restarts: 0,
             since: crate::db::now(),
             progress: None,
+            gpu_fit: None,
         }));
         let (tx, rx) = mpsc::channel(16);
         let activity = Arc::new(Activity {
@@ -728,15 +745,51 @@ impl Supervisor {
         ];
         args.extend(sanitize_args(&self.cfg.server_args()));
         // A vision file next to the model lets it read pictures.
+        let mut mmproj_mib = 0;
         if !args
             .iter()
             .any(|a| a.starts_with("--mmproj") || a == "--no-mmproj" || a == "-mm")
             && let Some(p) = crate::images::mmproj_for(Path::new(&self.cfg.model_path))
         {
             tracing::info!("vision file: {}", p.display());
+            mmproj_mib = std::fs::metadata(&p).map_or(0, |m| m.len() / (1024 * 1024));
             args.push("--mmproj".into());
             args.push(p.to_string_lossy().into_owned());
         }
+
+        // With -ngl left out, llama-server's --fit keeps what doesn't fit in
+        // VRAM in system memory. That works but is slower, so find out
+        // whether it will happen and tell the person.
+        let auto_layers = self.cfg.gpu_layers >= ALL_GPU_LAYERS
+            && !self.hardware.gpus.is_empty()
+            && !args
+                .iter()
+                .any(|a| matches!(a.as_str(), "-ngl" | "--gpu-layers" | "--n-gpu-layers"));
+        let mut fit = None;
+        if auto_layers {
+            // --fit doesn't count the vision file, which loads after it.
+            let margin = FIT_MARGIN_MIB + mmproj_mib;
+            if !args.iter().any(|a| a == "-fitt" || a == "--fit-target") {
+                args.extend(["-fitt".into(), margin.to_string()]);
+            }
+            fit = check_fit(&exe, &self.cfg, margin).await;
+            match &fit {
+                Some(f) => tracing::warn!(
+                    "model doesn't fully fit in VRAM at {} context: {} layers on the GPU, the rest in system memory (fits fully at {})",
+                    f.context_size,
+                    f.gpu_layers,
+                    f.fits_at_context
+                        .map_or("no context".into(), |c| c.to_string()),
+                ),
+                None => {
+                    tracing::info!("model fits in VRAM (or llama-fit-params isn't there to check)")
+                }
+            }
+        }
+        self.status
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .gpu_fit = fit;
 
         tokio::fs::create_dir_all(&self.logs_dir).await?;
         let log_path = self.logs_dir.join("llama-server.log");
@@ -784,6 +837,89 @@ impl Supervisor {
         }
         Ok(child)
     }
+}
+
+/// llama.cpp's default --fit margin, in MiB.
+const FIT_MARGIN_MIB: u64 = 1024;
+
+fn fit_exe(server: &Path) -> PathBuf {
+    server.with_file_name(if cfg!(windows) {
+        "llama-fit-params.exe"
+    } else {
+        "llama-fit-params"
+    })
+}
+
+/// Arguments for llama-fit-params that use memory the way llama-server will.
+fn fit_args(cfg: &LlamaConfig, context: u32, margin_mib: u64) -> Vec<String> {
+    vec![
+        "-m".into(),
+        cfg.model_path.clone(),
+        "-c".into(),
+        context.to_string(),
+        "--flash-attn".into(),
+        cfg.flash_attn.clone(),
+        "--cache-type-k".into(),
+        cfg.cache_type_k.clone(),
+        "--cache-type-v".into(),
+        cfg.cache_type_v.clone(),
+        "-fitt".into(),
+        margin_mib.to_string(),
+    ]
+}
+
+/// The `-c N -ngl M` line llama-fit-params prints. M is -1 when the whole
+/// model fits as it is.
+fn parse_fit(stdout: &str) -> Option<(u32, i64)> {
+    let line = stdout.lines().rev().find(|l| l.contains("-ngl"))?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let after = |flag: &str| {
+        let i = words.iter().position(|w| *w == flag)?;
+        words.get(i + 1).copied()
+    };
+    Some((after("-c")?.parse().ok()?, after("-ngl")?.parse().ok()?))
+}
+
+async fn run_fit(exe: &Path, args: &[String]) -> Option<(u32, i64)> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_fit(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// None when the model fits on the GPU, or when this can't be checked
+/// (no llama-fit-params next to llama-server, or it failed).
+async fn check_fit(server: &Path, cfg: &LlamaConfig, margin_mib: u64) -> Option<GpuFit> {
+    let exe = fit_exe(server);
+    if !exe.is_file() {
+        return None;
+    }
+    let (_, ngl) = run_fit(&exe, &fit_args(cfg, cfg.context_size, margin_mib)).await?;
+    if ngl < 0 {
+        return None;
+    }
+    // -c 0: let it shrink the context until the model fits.
+    let fits_at_context = match run_fit(&exe, &fit_args(cfg, 0, margin_mib)).await {
+        Some((c, -1)) if c > 0 && c < cfg.context_size => Some(c),
+        _ => None,
+    };
+    Some(GpuFit {
+        gpu_layers: ngl as u32,
+        context_size: cfg.context_size,
+        fits_at_context,
+    })
 }
 
 fn cmd_outcome(cmd: Option<Cmd>) -> Outcome {
@@ -837,6 +973,15 @@ async fn pipe_to_log<R: AsyncRead + Unpin>(r: R, log: Arc<Mutex<tokio::fs::File>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_fit_params_output() {
+        let out =
+            "llama_fit_params: printing fitted CLI arguments to stdout...\n-c 262144 -ngl 58\n";
+        assert_eq!(parse_fit(out), Some((262144, 58)));
+        assert_eq!(parse_fit("-c 131072 -ngl -1\n"), Some((131072, -1)));
+        assert_eq!(parse_fit("error: no model\n"), None);
+    }
 
     #[test]
     fn sanitize_forces_localhost() {

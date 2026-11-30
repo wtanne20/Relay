@@ -162,6 +162,22 @@ export function thinkingStatus(text: string): string {
   return /[?!]$/.test(pick) ? pick : `${pick}…`;
 }
 
+/**
+ * What to show while the model works and nothing has streamed yet: its
+ * thinking so far, how far it has read a long prompt, or just "Working…".
+ * Reading a long chat can take minutes on a big model, so the progress
+ * tells the person it isn't stuck.
+ */
+export function waitingStatus(draft?: Draft | null): string {
+  if (draft?.reasoning && !draft.content) return thinkingStatus(draft.reasoning);
+  const p = draft?.prompt;
+  if (p && p.total >= 2000 && p.done < p.total && !draft?.content) {
+    const pct = Math.floor((p.done / p.total) * 100);
+    return `Reading the conversation (${Math.round(p.total / 1000)}k tokens)… ${pct}%`;
+  }
+  return 'Working…';
+}
+
 /** "Thought for 12s", from the seconds the model spent, if known. */
 function thoughtLabel(seconds?: number): string {
   if (!seconds || !Number.isFinite(seconds) || seconds < 1) return 'Thought process';
@@ -489,9 +505,7 @@ export const AssistantTurn = memo(function AssistantTurn({
         ? toolSummary(pendingCall, undefined, true)
         : draftCall
           ? toolSummary({ id: 'draft', ...draftCall }, undefined, true)
-          : draft?.reasoning && !draft.content
-            ? thinkingStatus(draft.reasoning)
-            : 'Working…';
+          : waitingStatus(draft);
   const tail = segments[segments.length - 1];
   const changes = running
     ? []
@@ -523,7 +537,7 @@ export const AssistantTurn = memo(function AssistantTurn({
         <View style={styles.typing}>
           <ActivityIndicator size="small" color={m3.primary} />
           <Text style={[type.bodyMedium, styles.stepsText]} numberOfLines={1}>
-            Working…
+            {waitingStatus(draft)}
           </Text>
         </View>
       ) : null}
@@ -548,7 +562,7 @@ function ReplyMeta({ stats }: { stats: ReplyStats }) {
   );
 }
 
-export function DraftBlock({ content, reasoning }: { content: string; reasoning: string }) {
+export function DraftBlock({ content, reasoning, prompt }: Draft) {
   return (
     <View style={styles.assistant}>
       {reasoning && content ? <Reasoning text={reasoning} /> : null}
@@ -558,7 +572,7 @@ export function DraftBlock({ content, reasoning }: { content: string; reasoning:
         <View style={styles.typing}>
           <ActivityIndicator size="small" color={m3.primary} />
           <Text style={[type.bodyMedium, styles.stepsText]} numberOfLines={1}>
-            {reasoning ? thinkingStatus(reasoning) : 'Working…'}
+            {waitingStatus({ content, reasoning, prompt })}
           </Text>
         </View>
       )}

@@ -16,6 +16,16 @@ export interface ModelStatus {
   vision?: boolean;
   /** The model chats use when they don't pick one (may differ from the loaded one). */
   default_model?: string;
+  /** Set when the model doesn't fully fit on the GPU, so part runs from system memory. */
+  gpu_fit?: GpuFit | null;
+}
+
+export interface GpuFit {
+  /** Layers on the GPU; the rest run from system memory. */
+  gpu_layers: number;
+  context_size: number;
+  /** The largest context at which the whole model fits on the GPU, if any. */
+  fits_at_context: number | null;
 }
 
 export interface GpuInfo {
@@ -222,6 +232,8 @@ export interface Draft {
   reasoning: string;
   /** Tool calls the model is still writing (for showing file edits live). */
   tool_calls?: DraftCall[];
+  /** How far the model has read the prompt (new tokens), until it writes. */
+  prompt?: { done: number; total: number };
 }
 
 export type ServerEvent =
@@ -240,6 +252,7 @@ export type ServerEvent =
   | { type: 'status'; status: SessionStatus; error: string | null }
   | { type: 'text_delta'; text: string }
   | { type: 'reasoning_delta'; text: string }
+  | { type: 'prompt_progress'; done: number; total: number }
   | { type: 'tool_call_delta'; index: number; name: string; text: string }
   | { type: 'tool_call'; id: string; name: string; arguments: string }
   | {

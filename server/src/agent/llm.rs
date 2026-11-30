@@ -17,6 +17,14 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub enum Delta {
     Content(String),
     Reasoning(String),
+    /// How far llama-server has read the prompt: `done` of `total` new
+    /// tokens (tokens it had cached are left out of both). A long prompt
+    /// can take minutes before the first token, so this is all there is to
+    /// show meanwhile.
+    Prompt {
+        done: u64,
+        total: u64,
+    },
     /// A piece of a tool call's arguments as the model writes them, so the
     /// app can show a file being written live.
     ToolArgs {
@@ -129,6 +137,9 @@ impl TurnBuilder {
             }
         }
         let mut deltas = Vec::new();
+        if let Some(p) = prompt_progress(chunk) {
+            deltas.push(p);
+        }
         let Some(choice) = chunk.get("choices").and_then(|c| c.get(0)) else {
             return Ok(deltas);
         };
@@ -224,6 +235,21 @@ impl TurnBuilder {
             ..Default::default()
         }
     }
+}
+
+/// Prompt reading progress, sent when the request asks for
+/// `return_progress`: `{"total", "cache", "processed", "time_ms"}`, where
+/// `processed` counts the cached tokens too.
+fn prompt_progress(chunk: &Value) -> Option<Delta> {
+    let p = chunk.get("prompt_progress")?;
+    let n = |k: &str| p.get(k).and_then(Value::as_u64);
+    let total = n("total")?;
+    let processed = n("processed")?;
+    let cache = n("cache").unwrap_or(0).min(total);
+    Some(Delta::Prompt {
+        done: processed.saturating_sub(cache).min(total - cache),
+        total: total - cache,
+    })
 }
 
 /// The prompt size from a chunk's `usage` (OpenAI style) or `timings`
@@ -356,6 +382,24 @@ pub async fn stream_chat(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn prompt_progress_leaves_out_cached_tokens() {
+        let mut b = TurnBuilder::default();
+        let chunk = json!({
+            "choices": [{"index": 0, "finish_reason": null, "delta": {"role": "assistant", "content": null}}],
+            "prompt_progress": {"total": 10000, "cache": 2000, "processed": 6000, "time_ms": 900},
+        });
+        assert_eq!(
+            b.apply(&chunk).unwrap(),
+            vec![Delta::Prompt {
+                done: 4000,
+                total: 8000
+            }]
+        );
+        let turn = b.finish();
+        assert!(turn.content.is_empty() && turn.reasoning.is_empty());
+    }
 
     #[test]
     fn sse_split_across_chunks() {

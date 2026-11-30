@@ -143,6 +143,14 @@ export function useSessionStream(client: RelayClient | null, sessionId: string) 
         case 'reasoning_delta':
           setDraft((d) => ({ ...d, content: d?.content ?? '', reasoning: (d?.reasoning ?? '') + ev.text }));
           break;
+        case 'prompt_progress':
+          setDraft((d) => ({
+            ...d,
+            content: d?.content ?? '',
+            reasoning: d?.reasoning ?? '',
+            prompt: { done: ev.done, total: ev.total },
+          }));
+          break;
         case 'tool_call_delta':
           // Arguments arrive a token at a time; drawing every one would be
           // slow for a long file, so they're applied in batches.

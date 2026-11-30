@@ -304,7 +304,9 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
                 backgroundColor: !model
                   ? m3.error
                   : model.state === 'ready'
-                    ? m3.success
+                    ? model.gpu_fit
+                      ? m3.warning
+                      : m3.success
                     : model.state === 'idle'
                       ? m3.outline
                       : model.state === 'error'
@@ -318,7 +320,9 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
               {!model
                 ? 'Server unreachable'
                 : model.state === 'ready'
-                  ? 'Selected model'
+                  ? model.gpu_fit
+                    ? 'Partly in system memory (slower)'
+                    : 'Selected model'
                   : model.state === 'idle'
                     ? 'Model unloaded'
                     : model.state === 'error'

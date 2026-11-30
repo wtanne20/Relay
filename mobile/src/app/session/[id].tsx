@@ -40,7 +40,16 @@ import { DownloadProvider } from '../../lib/download';
 import { usePageStyle, useWide } from '../../lib/layout';
 import { autoRow, useRouting } from '../../lib/routing';
 import { emit } from '../../lib/events';
-import { type ApprovalDecision, CHATS_ID, type Message, type Project, type QueueItem, type Session } from '../../lib/types';
+import { gpuFitNotice } from '../../lib/gpuFit';
+import {
+  type ApprovalDecision,
+  CHATS_ID,
+  type GpuFit,
+  type Message,
+  type Project,
+  type QueueItem,
+  type Session,
+} from '../../lib/types';
 import { useSessionStream } from '../../lib/useSessionStream';
 import { voiceAvailable } from '../../lib/voice';
 import { setViewing, watchChat } from '../../lib/watch';
@@ -71,6 +80,8 @@ export default function ChatScreen() {
   const [session, setSession] = useState<Session | null>(null);
   const [project, setProject] = useState<Project | null>(null);
   const [loaded, setLoaded] = useState<string | null>(null);
+  const [gpuFit, setGpuFit] = useState<GpuFit | null>(null);
+  const [fitDismissed, setFitDismissed] = useState(false);
   const [picking, setPicking] = useState(false);
   const canTalk = voiceAvailable();
   const [talking, setTalking] = useState(canTalk && voice === '1');
@@ -91,7 +102,10 @@ export default function ChatScreen() {
       .catch(() => undefined);
     client
       .model()
-      .then((m) => setLoaded(m.default_model || m.model_path || null))
+      .then((m) => {
+        setLoaded(m.default_model || m.model_path || null);
+        setGpuFit(m.gpu_fit ?? null);
+      })
       .catch(() => undefined);
   }, [client, id]);
 
@@ -108,6 +122,27 @@ export default function ChatScreen() {
   const where = locationLabel(project?.location, here);
 
   const running = stream.status === 'running';
+  // The model may load only once this chat needs it; check how it fit then.
+  useEffect(() => {
+    if (!client || !running) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const check = async () => {
+      try {
+        const m = await client.model();
+        if (!alive) return;
+        setGpuFit(m.gpu_fit ?? null);
+        if (m.state === 'starting') timer = setTimeout(check, 4000);
+      } catch {
+        // The model card in Settings shows connection problems.
+      }
+    };
+    check();
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [client, running]);
   useEffect(() => {
     if (!running) setStopping(false);
   }, [running]);
@@ -513,6 +548,15 @@ export default function ChatScreen() {
             <Banner kind="warning" message={stream.linkError} actionLabel="Retry" onAction={stream.reconnect} />
           ) : null}
           {stream.status === 'error' && stream.taskError ? <Banner message={stream.taskError} /> : null}
+          {gpuFit && !fitDismissed ? (
+            <Banner
+              kind="warning"
+              icon="memory"
+              message={gpuFitNotice(gpuFit)}
+              actionLabel="Dismiss"
+              onAction={() => setFitDismissed(true)}
+            />
+          ) : null}
           {sendError ? <Banner message={sendError} actionLabel="Dismiss" onAction={() => setSendError(null)} /> : null}
           {pics.error ? (
             <Banner kind="warning" message={pics.error} actionLabel="Dismiss" onAction={() => pics.setError(null)} />

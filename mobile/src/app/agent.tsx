@@ -366,7 +366,7 @@ export default function AgentSettingsScreen() {
           <NumberRow
             label="GPU layers"
             icon="expansion-card-variant"
-            hint={vram ? '99 puts the whole model on the GPU.' : 'No GPU found: 0 runs on the CPU.'}
+            hint={vram ? '99 puts as much of the model on the GPU as fits.' : 'No GPU found: 0 runs on the CPU.'}
             value={l.gpu_layers}
             min={0}
             max={999}
