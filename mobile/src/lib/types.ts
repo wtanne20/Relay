@@ -16,6 +16,16 @@ export interface ModelStatus {
   vision?: boolean;
   /** The model chats use when they don't pick one (may differ from the loaded one). */
   default_model?: string;
+  /** Set when the model doesn't fully fit on the GPU, so part runs from system memory. */
+  gpu_fit?: GpuFit | null;
+}
+
+export interface GpuFit {
+  /** Layers on the GPU; the rest run from system memory. */
+  gpu_layers: number;
+  context_size: number;
+  /** The largest context at which the whole model fits on the GPU, if any. */
+  fits_at_context: number | null;
 }
 
 export interface GpuInfo {

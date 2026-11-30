@@ -72,11 +72,17 @@ Returns a [ModelStatus](#modelstatus).
   "port": 8080,
   "model_path": "C:\\Users\\me\\.lmstudio\\models\\Qwen\\model-Q6_K.gguf",
   "recent_restarts": 0,
-  "since": "2026-11-03T09:13:30.002Z"
+  "since": "2026-11-03T09:13:30.002Z",
+  "gpu_fit": null
 }
 ```
 
 `state` is `starting`, `ready` or `error`.
+
+`gpu_fit` is set when the model doesn't fully fit on the GPU at its context length, so llama.cpp keeps part of it in
+system memory and replies are slower: `{ "gpu_layers": 58, "context_size": 262144, "fits_at_context": 131072 }`.
+`fits_at_context` is the largest context at which the whole model fits, or `null` if none does. Relay checks with
+`llama-fit-params` (next to llama-server) before each launch when `gpu_layers` is 99 or more.
 
 ### `POST /model/restart`
 

@@ -227,16 +227,18 @@ export function Banner({
   message,
   actionLabel,
   onAction,
+  icon: iconName,
 }: {
   kind?: 'error' | 'warning' | 'info';
   message: string;
   actionLabel?: string;
   onAction?: () => void;
+  icon?: IconName;
 }) {
   const bg = kind === 'error' ? m3.errorContainer : kind === 'warning' ? m3.warningContainer : m3.surfaceContainerHigh;
   const fg = kind === 'error' ? m3.onErrorContainer : kind === 'warning' ? m3.onWarningContainer : m3.onSurface;
   const icon: IconName =
-    kind === 'error' ? 'alert-circle-outline' : kind === 'warning' ? 'wifi-alert' : 'information-outline';
+    iconName ?? (kind === 'error' ? 'alert-circle-outline' : kind === 'warning' ? 'wifi-alert' : 'information-outline');
   return (
     <View style={[styles.banner, { backgroundColor: bg }]} accessibilityRole="alert">
       <Icon name={icon} size={20} color={fg} />
