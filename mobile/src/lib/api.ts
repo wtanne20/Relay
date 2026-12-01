@@ -41,6 +41,7 @@ import type {
   QueueResponse,
   Repeat,
   Schedule,
+  Delegations,
 } from './types';
 
 export const DEFAULT_PORT = 8765;
@@ -426,12 +427,17 @@ export class RelayClient {
     return (await this.request<{ sessions: Session[] }>('GET', `/projects/${encodeURIComponent(projectId)}/sessions`))
       .sessions;
   }
-  async createSession(projectId: string, title?: string): Promise<Session> {
+  async createSession(projectId: string, title?: string, kind?: 'leader'): Promise<Session> {
     return (
       await this.request<{ session: Session }>('POST', `/projects/${encodeURIComponent(projectId)}/sessions`, {
         title,
+        kind,
       })
     ).session;
+  }
+  /** A task leader's steps, or for a worker chat the step it belongs to. */
+  async delegations(sessionId: string): Promise<Delegations> {
+    return this.request<Delegations>('GET', `/sessions/${encodeURIComponent(sessionId)}/delegations`);
   }
   async session(id: string): Promise<Session> {
     return (await this.request<{ session: Session }>('GET', `/sessions/${encodeURIComponent(id)}`)).session;

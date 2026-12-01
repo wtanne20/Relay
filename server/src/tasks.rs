@@ -103,6 +103,12 @@ pub fn ensure_schema(c: &Connection) -> Result<()> {
             ))?;
         }
     }
+    let has_leader = c
+        .prepare("SELECT 1 FROM pragma_table_info('queue') WHERE name = 'leader_id'")?
+        .exists([])?;
+    if !has_leader {
+        c.execute_batch("ALTER TABLE queue ADD COLUMN leader_id TEXT")?;
+    }
     let has_summary = c
         .prepare("SELECT 1 FROM pragma_table_info('notices') WHERE name = 'summary'")?
         .exists([])?;
@@ -323,6 +329,9 @@ pub struct QueueItem {
     pub follow_up: bool,
     /// Runs without stopping to ask before acting.
     pub allow_all: bool,
+    /// The task leader's chat when this is one of its workers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leader_id: Option<String>,
     pub name: String,
     pub prompt: String,
     /// queued, running, done, error or stopped.
@@ -336,7 +345,7 @@ pub struct QueueItem {
     pub needs_approval: bool,
 }
 
-const QUEUE_SELECT: &str = "SELECT q.id, q.project_id, p.name, q.session_id, x.title, q.schedule_id, q.name, q.prompt, q.status, q.error, q.created_at, q.started_at, q.finished_at, q.follow_up, q.allow_all
+const QUEUE_SELECT: &str = "SELECT q.id, q.project_id, p.name, q.session_id, x.title, q.schedule_id, q.name, q.prompt, q.status, q.error, q.created_at, q.started_at, q.finished_at, q.follow_up, q.allow_all, q.leader_id
     FROM queue q JOIN projects p ON p.id = q.project_id LEFT JOIN sessions x ON x.id = q.session_id";
 
 fn queue_row(r: &Row) -> rusqlite::Result<QueueItem> {
@@ -356,6 +365,7 @@ fn queue_row(r: &Row) -> rusqlite::Result<QueueItem> {
         finished_at: r.get(12)?,
         follow_up: r.get::<_, i64>(13)? != 0,
         allow_all: r.get::<_, i64>(14)? != 0,
+        leader_id: r.get(15)?,
         needs_approval: false,
     })
 }
@@ -399,6 +409,9 @@ fn running_items(c: &Connection) -> Result<Vec<QueueItem>> {
 }
 
 pub struct NewItem {
+    /// A task leader's chat: this item is one of its workers, and runs
+    /// while the leader waits for it.
+    pub leader_id: Option<String>,
     pub project_id: String,
     pub session_id: Option<String>,
     pub schedule_id: Option<String>,
@@ -416,8 +429,8 @@ pub fn enqueue(c: &Connection, n: &NewItem) -> Result<QueueItem> {
         |r| r.get(0),
     )?;
     c.execute(
-        "INSERT INTO queue (id, project_id, session_id, schedule_id, name, prompt, status, position, created_at, follow_up, allow_all) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10)",
-        params![id, n.project_id, n.session_id, n.schedule_id, n.name, n.prompt, position, db::now(), n.follow_up as i64, n.allow_all as i64],
+        "INSERT INTO queue (id, project_id, session_id, schedule_id, name, prompt, status, position, created_at, follow_up, allow_all, leader_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11)",
+        params![id, n.project_id, n.session_id, n.schedule_id, n.name, n.prompt, position, db::now(), n.follow_up as i64, n.allow_all as i64, n.leader_id],
     )?;
     get_queue_item(c, &id)?.ok_or_else(|| anyhow::anyhow!("queued item vanished"))
 }
@@ -661,6 +674,7 @@ impl Tasks {
                     _ = shutdown.cancelled() => break,
                     _ = this.poke.notified() => {}
                     _ = this.agent.finished.notified() => {}
+                    _ = this.agent.queue_poke.notified() => {}
                     _ = tokio::time::sleep(TICK) => {}
                 }
             }
@@ -671,7 +685,10 @@ impl Tasks {
     pub async fn tick(&self, now: DateTime<Utc>) -> Result<()> {
         self.queue_due(now).await?;
         let running = self.db.call(|c| running_items(c)).await?;
-        let mut busy = false;
+        // Chats doing background work. Another background task waits for
+        // them, except a task leader's worker, which runs while its leader
+        // waits for it.
+        let mut busy: Vec<String> = self.agent.delegating_leaders();
         for item in running {
             let Some(sid) = item.session_id.clone() else {
                 let id = item.id.clone();
@@ -682,7 +699,9 @@ impl Tasks {
             };
             if self.agent.is_running(&sid) {
                 // Follow-ups are part of a conversation, not background work.
-                busy |= !item.follow_up;
+                if !item.follow_up {
+                    busy.push(sid);
+                }
                 continue;
             }
             let id = item.id.clone();
@@ -740,6 +759,7 @@ impl Tasks {
                         enqueue(
                             c,
                             &NewItem {
+                                leader_id: None,
                                 project_id: s.project_id.clone(),
                                 session_id,
                                 schedule_id: Some(s.id.clone()),
@@ -762,11 +782,11 @@ impl Tasks {
     }
 
     /// Starts every follow-up whose chat is free, and the next background
-    /// task unless one is already running (`busy`).
-    async fn start_next(&self, mut busy: bool) -> Result<()> {
+    /// task unless one is already running (`busy`: the chats running one).
+    async fn start_next(&self, mut busy: Vec<String>) -> Result<()> {
         let queued = self.db.call(|c| queued_in_order(c)).await?;
         for item in queued {
-            if busy && !item.follow_up {
+            if blocked(&item, &busy) {
                 continue;
             }
             // A follow-up for a chat that's busy waits for it to finish.
@@ -822,10 +842,12 @@ impl Tasks {
                         })
                         .await?;
                     tracing::info!(task = %item.name, session = %sid, "queued task started");
-                    busy |= !item.follow_up;
+                    if !item.follow_up {
+                        busy.push(sid);
+                    }
                 }
                 // The model is switching for another chat; try again later.
-                Err(StartError::Busy(_)) => busy = true,
+                Err(StartError::Busy(_)) => busy.push(String::new()),
                 // The user started something in that chat meanwhile.
                 Err(StartError::AlreadyRunning) => continue,
                 Err(e) => {
@@ -849,6 +871,20 @@ impl Tasks {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether a queued item has to wait for the background work in `busy`.
+/// Follow-ups never wait (they belong to a conversation). A task leader's
+/// worker waits only for work other than its own leader, which sits idle
+/// until the worker is done, so the GPU still runs one thing at a time.
+fn blocked(item: &QueueItem, busy: &[String]) -> bool {
+    if item.follow_up {
+        return false;
+    }
+    match &item.leader_id {
+        Some(leader) => busy.iter().any(|b| b != leader),
+        None => !busy.is_empty(),
     }
 }
 
@@ -975,6 +1011,7 @@ async fn add_to_queue(
             Ok(Ok(enqueue(
                 c,
                 &NewItem {
+                    leader_id: None,
                     project_id,
                     session_id,
                     schedule_id: None,
@@ -1230,6 +1267,7 @@ async fn run_schedule(
             Ok(Some(enqueue(
                 c,
                 &NewItem {
+                    leader_id: None,
                     project_id: sch.project_id,
                     session_id,
                     schedule_id: Some(sch.id),
@@ -1394,6 +1432,7 @@ mod tests {
             enqueue(
                 &c,
                 &NewItem {
+                    leader_id: None,
                     project_id: "p".into(),
                     session_id: None,
                     schedule_id: None,
@@ -1457,6 +1496,7 @@ mod tests {
             let it = enqueue(
                 &c,
                 &NewItem {
+                    leader_id: None,
                     project_id: "p".into(),
                     session_id: Some("chat".into()),
                     schedule_id: Some("s".into()),

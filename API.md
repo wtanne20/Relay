@@ -573,8 +573,35 @@ The body is optional. Without a title the session is named after the current tim
 ```
 
 ```json
-{ "session": { "id": "c2d7…", "project_id": "8f1c…", "title": "Fix the build", "status": "idle", "error": null, "created_at": "…", "updated_at": "…" } }
+{ "session": { "id": "c2d7…", "project_id": "8f1c…", "title": "Fix the build", "status": "idle", "error": null, "created_at": "…", "updated_at": "…", "kind": "" } }
 ```
+
+`{"kind": "leader"}` starts the project's **task leader** (not in plain chats). A leader can read files but
+not change them; it hands each small step to a fresh **worker** chat (`kind: "worker"`) with the `delegate` tool.
+The brief is a fixed form (goal, files, the user's exact words, constraints, `done_when` checks) that Relay
+validates before anything runs: quotes must really be in the leader chat, files must exist, checks need their
+fields, and vague references ("as discussed above") are refused. Workers run through the task queue, one at a time,
+in the leader's project with its rules and approvals; they finish with a structured `report`. Relay then runs the
+checks itself (`file_exists`, `file_contains`, `command_succeeds`, `command_output_contains`) and a short fresh
+review request (JSON-schema constrained) compares the result with the user's words. A step passes only when the
+worker finished, reported `done`, every check passed and the review said pass. At most 12 workers per message to the
+leader. A brief with command checks asks for approval like `run_command` does.
+
+### `GET /sessions/{id}/delegations`
+
+A leader's steps, oldest first, or for a worker chat the step it belongs to (`parent`).
+
+```json
+{ "kind": "leader", "active": 0, "limit": 12, "parent": null,
+  "delegations": [{ "id": "…", "leader_id": "…", "worker_id": "…", "worker_title": "Create hello.txt…",
+    "brief": { "goal": "…", "files": [], "user_words": ["…"], "constraints": [], "done_when": [{ "kind": "file_exists", "path": "hello.txt" }] },
+    "status": "passed", "report": { "status": "done", "changed_files": ["hello.txt"], "summary": "…", "uncertain": [] },
+    "checks": [{ "check": "the file hello.txt exists", "passed": true }],
+    "verdict": { "verdict": "pass", "reason": "…" }, "error": null, "created_at": "…", "finished_at": "…" }] }
+```
+
+`status` is `queued`, `running`, `checking`, `verifying`, `passed`, `failed` or `stopped`. The leader's WebSocket
+also gets a `delegation` event (`{"type": "delegation", "delegation": {…}}`) on every change.
 
 ### `GET /sessions/{id}`
 

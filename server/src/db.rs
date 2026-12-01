@@ -62,6 +62,10 @@ pub struct Session {
     /// Hidden from the lists until restored.
     #[serde(default)]
     pub archived: bool,
+    /// "" for a normal chat, "leader" for a project's task leader (it plans
+    /// and hands work to workers), "worker" for a chat a leader started.
+    #[serde(default)]
+    pub kind: String,
 }
 
 /// A session with its project's name, for the home screen.
@@ -226,6 +230,7 @@ pub fn open_connection(path: &Path) -> Result<Connection> {
     crate::approvals::ensure_schema(&conn)?;
     crate::knowledge::ensure_schema(&conn)?;
     crate::tasks::ensure_schema(&conn)?;
+    crate::agent::leader::ensure_schema(&conn)?;
     crate::imagegen::store::ensure_schema(&conn)?;
     Ok(conn)
 }
@@ -272,6 +277,9 @@ fn upgrade(conn: &Connection) -> Result<()> {
     }
     if !has_col("messages", "stats")? {
         conn.execute_batch("ALTER TABLE messages ADD COLUMN stats TEXT")?;
+    }
+    if !has_col("sessions", "kind")? {
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT ''")?;
     }
     for table in ["projects", "sessions"] {
         if !has_col(table, "archived")? {
@@ -420,7 +428,7 @@ pub fn delete_project(c: &Connection, id: &str) -> Result<bool> {
 // ---------- sessions ----------
 
 const SESSION_COLS: &str =
-    "id, project_id, title, status, error, created_at, updated_at, model, auto_title, archived";
+    "id, project_id, title, status, error, created_at, updated_at, model, auto_title, archived, kind";
 
 fn session_row(r: &Row) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -434,6 +442,7 @@ fn session_row(r: &Row) -> rusqlite::Result<Session> {
         model: r.get(7)?,
         auto_title: r.get::<_, i64>(8)? != 0,
         archived: r.get::<_, i64>(9)? != 0,
+        kind: r.get(10)?,
     })
 }
 
@@ -461,7 +470,7 @@ fn sessions_with_project(c: &Connection, filter: &str, limit: usize) -> Result<V
         .query_map([limit as i64], |r| {
             Ok(RecentSession {
                 session: session_row(r)?,
-                project_name: r.get(10)?,
+                project_name: r.get(11)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -501,6 +510,18 @@ pub fn create_session(
     title: &str,
     auto_title: bool,
 ) -> Result<Session> {
+    create_session_kind(c, project_id, title, auto_title, "")
+}
+
+/// [`create_session`] for a task leader ("leader") or one of its workers
+/// ("worker").
+pub fn create_session_kind(
+    c: &Connection,
+    project_id: &str,
+    title: &str,
+    auto_title: bool,
+    kind: &str,
+) -> Result<Session> {
     let t = now();
     let s = Session {
         id: uuid::Uuid::new_v4().to_string(),
@@ -513,10 +534,11 @@ pub fn create_session(
         model: None,
         auto_title,
         archived: false,
+        kind: kind.to_string(),
     };
     c.execute(
-        "INSERT INTO sessions (id, project_id, title, status, created_at, updated_at, auto_title) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![s.id, s.project_id, s.title, s.status, s.created_at, s.updated_at, auto_title as i64],
+        "INSERT INTO sessions (id, project_id, title, status, created_at, updated_at, auto_title, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![s.id, s.project_id, s.title, s.status, s.created_at, s.updated_at, auto_title as i64, s.kind],
     )?;
     Ok(s)
 }

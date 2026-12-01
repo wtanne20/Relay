@@ -26,6 +26,7 @@ import {
   UserBubble,
 } from '../../components/ChatItems';
 import { ApprovalCard } from '../../components/ApprovalCard';
+import { LeaderPanel, WorkerBanner } from '../../components/LeaderPanel';
 import { ProgressStrip, QuestionCard } from '../../components/QuestionCard';
 import { attachInvertedWheel } from '../../lib/invertedWheel';
 import { VoiceMode } from '../../components/VoiceMode';
@@ -119,6 +120,7 @@ export default function ChatScreen() {
   }, [stream.title]);
 
   const plain = session?.project_id === CHATS_ID;
+  const leader = session?.kind === 'leader';
   const here = useHere();
   const where = locationLabel(project?.location, here);
 
@@ -479,10 +481,12 @@ export default function ChatScreen() {
                   <Icon name="creation" size={28} color={m3.primary} />
                 </View>
                 <Text style={[type.headlineMedium, styles.emptyTitle]}>
-                  {plain ? 'What would you like to know?' : 'What should we work on?'}
+                  {plain ? 'What would you like to know?' : leader ? 'What needs doing?' : 'What should we work on?'}
                 </Text>
                 <Text style={[type.bodyLarge, styles.emptyBody]}>
-                  {plain
+                  {leader
+                    ? 'The task leader splits your request into small steps and hands each to a fresh worker chat, so no chat runs out of room. Relay checks every result itself and reviews it against your words before the next step starts.'
+                    : plain
                     ? 'A plain chat with your local model. It runs privately on your PC and has no access to your files.'
                     : `The agent reads, edits and runs code in ${project?.name ?? 'this project'}${
                         where ? `, with the files on ${where.brain ? where.text.replace(' (brain)', ', the brain') : where.text}` : ''
@@ -557,6 +561,8 @@ export default function ChatScreen() {
         )}
 
         <View style={page}>
+          {leader ? <LeaderPanel sessionId={id} running={running} /> : null}
+          {session?.kind === 'worker' ? <WorkerBanner sessionId={id} running={running} /> : null}
           {stream.linkError && stream.link !== 'live' ? (
             <Banner kind="warning" message={stream.linkError} actionLabel="Retry" onAction={stream.reconnect} />
           ) : null}
@@ -637,7 +643,9 @@ export default function ChatScreen() {
                       : 'Tell the agent something while it works…'
                     : plain
                       ? 'Message Relay'
-                      : 'Message the agent'
+                      : leader
+                        ? 'Tell the task leader what you want done'
+                        : 'Message the agent'
               }
               attachments={pics}
               busy={sending}

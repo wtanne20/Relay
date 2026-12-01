@@ -95,6 +95,20 @@ export default function SessionsScreen() {
     }
   };
 
+  const leaders = (sessions ?? []).filter((s) => s.kind === 'leader');
+  const newLeader = async () => {
+    setCreating(true);
+    try {
+      const s = await client.createSession(id, undefined, 'leader');
+      emit('chats');
+      router.push({ pathname: '/session/[id]', params: { id: s.id, title: s.title } });
+    } catch (e) {
+      alert('Could not start a task leader', describeError(e));
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const actions = (s: Session) => {
     alert(s.title, undefined, [
       { text: 'Rename', onPress: () => setRenaming(s) },
@@ -169,6 +183,31 @@ export default function SessionsScreen() {
                 </Text>
               </View>
             ) : null}
+            {!plain && project ? (
+              <View style={styles.leaderCard}>
+                <View style={styles.leaderIcon}>
+                  <Icon name="sitemap-outline" size={22} color={m3.primary} />
+                </View>
+                <View style={styles.grow}>
+                  <Text style={[type.titleSmall, { color: m3.onSurface }]}>Task leader</Text>
+                  <Text style={[type.bodySmall, styles.leaderBody]}>
+                    For bigger jobs: it splits the work into small steps, hands each to a fresh worker chat and checks
+                    every result before the next one.
+                  </Text>
+                </View>
+                {leaders.length ? (
+                  <Button
+                    title="Open"
+                    variant="tonal"
+                    onPress={() =>
+                      router.push({ pathname: '/session/[id]', params: { id: leaders[0].id, title: leaders[0].title } })
+                    }
+                  />
+                ) : (
+                  <Button title="Start" variant="tonal" onPress={newLeader} loading={creating} />
+                )}
+              </View>
+            ) : null}
             {sessions && sessions.length > 0 ? (
               <Text style={[type.titleSmall, styles.section]}>Recent chats</Text>
             ) : null}
@@ -196,7 +235,11 @@ export default function SessionsScreen() {
           const last = index === (sessions?.length ?? 0) - 1;
           const working = item.status === 'running';
           const sub = working
-            ? 'Working…'
+            ? item.kind === 'leader'
+              ? 'Leading…'
+              : 'Working…'
+            : item.kind === 'worker' && item.status === 'idle'
+              ? 'Waiting its turn'
             : item.status === 'error' && item.error
               ? item.error
               : relativeTime(item.updated_at);
@@ -211,6 +254,13 @@ export default function SessionsScreen() {
                   accessibilityLabel={item.title}
                   accessibilityHint="Opens the chat. Long press to rename or delete."
                 >
+                  {item.kind ? (
+                    <Icon
+                      name={item.kind === 'leader' ? 'sitemap-outline' : 'subdirectory-arrow-right'}
+                      size={18}
+                      color={item.kind === 'leader' ? m3.primary : m3.onSurfaceVariant}
+                    />
+                  ) : null}
                   <View style={styles.grow}>
                     <Text style={type.bodyLarge} numberOfLines={1}>
                       {item.title}
@@ -367,6 +417,26 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.md,
     borderRadius: radius.md,
   },
+  leaderCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    backgroundColor: m3.surfaceContainerLow,
+    borderRadius: radius.xl,
+    paddingVertical: space.md,
+    paddingLeft: space.lg,
+    paddingRight: space.md,
+    marginBottom: space.md,
+  },
+  leaderIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: m3.surfaceContainerHigh,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  leaderBody: { color: m3.onSurfaceVariant, marginTop: 2 },
   sheetHint: { marginBottom: space.md, lineHeight: 20 },
   sheetActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: space.sm, marginTop: space.sm },
 });

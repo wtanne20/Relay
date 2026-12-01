@@ -272,6 +272,7 @@ pub fn router(state: AppState) -> Router {
             get(get_session).patch(patch_session).delete(delete_session),
         )
         .route("/sessions/{id}/messages", get(list_messages))
+        .route("/sessions/{id}/delegations", get(list_delegations))
         .route(
             "/sessions/{id}/prompt",
             post(send_prompt).layer(DefaultBodyLimit::max(PROMPT_BODY_LIMIT)),
@@ -2699,6 +2700,10 @@ async fn delete_project(
 #[derive(Deserialize, Default)]
 struct CreateSession {
     title: Option<String>,
+    /// "leader" starts the project's task leader: a chat that plans and
+    /// hands each step to a fresh worker chat.
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2764,18 +2769,60 @@ async fn create_session(
         .title
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
-    let auto = given.is_none();
-    let title = given.unwrap_or_else(|| "New chat".into());
+    let kind = parsed.kind.unwrap_or_default().trim().to_string();
+    if !kind.is_empty() && kind != crate::agent::leader::KIND_LEADER {
+        return Err(ApiError::BadRequest("kind can only be \"leader\"".into()));
+    }
+    if kind == crate::agent::leader::KIND_LEADER && id == db::CHATS_PROJECT_ID {
+        return Err(ApiError::BadRequest(
+            "a task leader works in a project's folder; open a project first".into(),
+        ));
+    }
+    let auto = given.is_none() && kind.is_empty();
+    let title = given.unwrap_or_else(|| {
+        if kind.is_empty() { "New chat".into() } else { "Task leader".into() }
+    });
     let session =
         s.db.call(move |c| {
             if db::get_project(c, &id)?.is_none() {
                 return Ok(None);
             }
-            Ok(Some(db::create_session(c, &id, &title, auto)?))
+            Ok(Some(db::create_session_kind(c, &id, &title, auto, &kind)?))
         })
         .await?
         .ok_or(ApiError::NotFound("project"))?;
     Ok((StatusCode::CREATED, Json(json!({ "session": session }))))
+}
+
+/// A task leader's workers (oldest first), or for a worker chat the
+/// delegation it belongs to.
+async fn list_delegations(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
+    let out = s
+        .db
+        .call(move |c| {
+            let Some(sess) = db::get_session(c, &id)? else {
+                return Ok(None);
+            };
+            let list = crate::agent::leader::list(c, &id)?;
+            let parent = crate::agent::leader::for_worker(c, &id)?;
+            let active = list
+                .iter()
+                .filter(|d| matches!(d.status.as_str(), "queued" | "running" | "checking" | "verifying"))
+                .count();
+            Ok(Some(json!({
+                "kind": sess.kind,
+                "delegations": list,
+                "active": active,
+                "parent": parent,
+                "limit": crate::agent::leader::MAX_DELEGATIONS,
+            })))
+        })
+        .await?
+        .ok_or(ApiError::NotFound("session"))?;
+    Ok(Json(out))
 }
 
 async fn get_session(

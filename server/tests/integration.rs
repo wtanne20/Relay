@@ -2834,3 +2834,159 @@ async fn agent_notifications_progress_questions_and_done() {
     assert_eq!(result["is_error"], true, "{result}");
     ws.until_status(&["done", "error", "stopped"]).await;
 }
+
+#[tokio::test]
+async fn task_leader_delegates_checks_and_reviews_each_step() {
+    let h = Harness::start().await;
+    let dir = h.dir.join("leader");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("notes.md"), "# Notes\nSay hi in hello.txt.\n").expect("notes");
+    let (_, v) = h.post("/projects", json!({"path": dir.to_string_lossy()})).await;
+    let pid = v["project"]["id"].as_str().expect("id").to_string();
+
+    // Plain chats have no folder, so no leader there.
+    let (st, v) = h.post("/projects/chats/sessions", json!({"kind": "leader"})).await;
+    assert_eq!(st, 400, "{v}");
+    let (st, v) = h.post(&format!("/projects/{pid}/sessions"), json!({"kind": "boss"})).await;
+    assert_eq!(st, 400, "{v}");
+    let (st, v) = h.post(&format!("/projects/{pid}/sessions"), json!({"kind": "leader"})).await;
+    assert_eq!(st, 201, "{v}");
+    assert_eq!(v["session"]["kind"], "leader");
+    assert_eq!(v["session"]["title"], "Task leader");
+    let lid = v["session"]["id"].as_str().expect("id").to_string();
+    let mut ws = h.ws(&lid).await;
+    assert_eq!(ws.next().await["type"], "hello");
+    let prompt_path = format!("/sessions/{lid}/prompt");
+    let prompt = |text: String| h.post(&prompt_path, json!({ "content": text }));
+
+    // A vague brief is sent back with what to fix, and starts no worker.
+    let vague = json!({
+        "goal": "Do it as discussed above.",
+        "files": ["missing.md"],
+        "user_words": ["please make hello.txt say hi"],
+        "constraints": [],
+        "done_when": []
+    });
+    let (st, _) = prompt(format!("tool:delegate {vague}")).await;
+    assert_eq!(st, 202);
+    let result = ws.until_type("tool_result").await;
+    let text = result["content"].as_str().unwrap_or("");
+    assert_eq!(result["is_error"], true, "{result}");
+    assert!(text.starts_with("Brief rejected"), "{text}");
+    assert!(text.contains("as discussed") && text.contains("done_when"), "{text}");
+    ws.until_status(&["done", "error", "stopped"]).await;
+    let d = h.get(&format!("/sessions/{lid}/delegations")).await;
+    assert_eq!(d["delegations"].as_array().map(Vec::len), Some(0), "{d}");
+
+    // A good brief: the worker runs in its own chat through the queue,
+    // reports, Relay runs the checks and the review passes it.
+    let brief = json!({
+        "goal": "Create hello.txt in the project folder containing the word hi.",
+        "files": ["notes.md"],
+        "user_words": ["make hello.txt say hi"],
+        "constraints": ["Do not change notes.md."],
+        "done_when": [
+            {"kind": "file_exists", "path": "hello.txt"},
+            {"kind": "file_contains", "path": "hello.txt", "text": "hi"}
+        ]
+    });
+    let (st, _) = prompt(format!("tool:delegate {brief}")).await;
+    assert_eq!(st, 202);
+    let mut seen = Vec::new();
+    let finished = loop {
+        let ev = ws.until_type("delegation").await;
+        let status = ev["delegation"]["status"].as_str().unwrap_or("").to_string();
+        seen.push(status.clone());
+        if status == "passed" || status == "failed" || status == "stopped" {
+            break ev;
+        }
+    };
+    assert_eq!(finished["delegation"]["status"], "passed", "{finished}");
+    for s in ["queued", "checking", "verifying"] {
+        assert!(seen.iter().any(|x| x == s), "{seen:?}");
+    }
+    let result = ws.until_type("tool_result").await;
+    assert_eq!(result["name"], "delegate");
+    let out: Value = serde_json::from_str(
+        h.get(&format!("/sessions/{lid}/messages")).await["messages"]
+            .as_array()
+            .expect("msgs")
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "tool")
+            .and_then(|m| m["content"].as_str())
+            .expect("tool result"),
+    )
+    .expect("structured result");
+    assert_eq!(out["result"], "passed", "{out}");
+    assert_eq!(out["report"]["changed_files"], json!(["hello.txt"]), "{out}");
+    assert_eq!(out["review"]["verdict"], "pass", "{out}");
+    ws.until_status(&["done", "error", "stopped"]).await;
+    assert_eq!(std::fs::read_to_string(dir.join("hello.txt")).expect("written"), "hi");
+
+    let d = h.get(&format!("/sessions/{lid}/delegations")).await;
+    let list = d["delegations"].as_array().expect("list");
+    assert_eq!(list.len(), 1, "{d}");
+    let wid = list[0]["worker_id"].as_str().expect("worker").to_string();
+    assert_eq!(list[0]["checks"].as_array().map(Vec::len), Some(2));
+    assert_eq!(list[0]["report"]["status"], "done");
+    // The worker chat is a worker, got the real file and the user's words.
+    let w = h.get(&format!("/sessions/{wid}")).await;
+    assert_eq!(w["session"]["kind"], "worker");
+    let first = h.get(&format!("/sessions/{wid}/messages")).await["messages"][0]["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    assert!(first.contains("> make hello.txt say hi"), "{first}");
+    assert!(first.contains("### notes.md\n```\n# Notes\nSay hi in hello.txt."), "{first}");
+    let parent = h.get(&format!("/sessions/{wid}/delegations")).await;
+    assert_eq!(parent["parent"]["leader_id"], lid.as_str());
+    // It ran as a queued task belonging to the leader.
+    let q = h.get("/queue").await;
+    assert!(
+        q["items"].as_array().expect("items").iter().any(|i| i["session_id"] == wid.as_str() && i["leader_id"] == lid.as_str()),
+        "{q}"
+    );
+
+    // Checks that fail make the step fail, whatever the worker says.
+    let failing = json!({
+        "goal": "Create hello.txt in the project folder containing the word hi.",
+        "files": [],
+        "user_words": ["make hello.txt say hi"],
+        "constraints": [],
+        "done_when": [{"kind": "file_contains", "path": "hello.txt", "text": "goodbye"}]
+    });
+    let (st, _) = prompt(format!("tool:delegate {failing}")).await;
+    assert_eq!(st, 202);
+    let finished = loop {
+        let ev = ws.until_type("delegation").await;
+        if matches!(ev["delegation"]["status"].as_str(), Some("passed" | "failed" | "stopped")) {
+            break ev;
+        }
+    };
+    assert_eq!(finished["delegation"]["status"], "failed", "{finished}");
+    ws.until_status(&["done", "error", "stopped"]).await;
+    let last = h.get(&format!("/sessions/{lid}/messages")).await["messages"]
+        .as_array()
+        .expect("msgs")
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "tool")
+        .and_then(|m| m["content"].as_str())
+        .unwrap_or("")
+        .to_string();
+    assert!(last.contains("\"result\": \"failed\"") && last.contains("goodbye"), "{last}");
+
+    // Only leaders delegate, and report only works in a worker chat.
+    let (_, v) = h.post(&format!("/projects/{pid}/sessions"), json!({})).await;
+    let plain = v["session"]["id"].as_str().expect("id").to_string();
+    let mut pws = h.ws(&plain).await;
+    assert_eq!(pws.next().await["type"], "hello");
+    let (st, _) = h
+        .post(&format!("/sessions/{plain}/prompt"), json!({"content": format!("tool:delegate {brief}")}))
+        .await;
+    assert_eq!(st, 202);
+    let r = pws.until_type("tool_result").await;
+    assert_eq!(r["is_error"], true, "{r}");
+    pws.until_status(&["done", "error", "stopped"]).await;
+}
