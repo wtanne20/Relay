@@ -35,6 +35,7 @@ import {
   type LiveTurn,
 } from '../../lib/images';
 import { enterToSend, useWide } from '../../lib/layout';
+import { useLeaveChat } from '../../lib/nav';
 
 const POLL_BUSY_MS = 800;
 const POLL_IDLE_MS = 6000;
@@ -81,6 +82,10 @@ export default function ImageChatScreen() {
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const lastDone = useRef<string | null>(null);
+
+  const leave = useLeaveChat(
+    chat ? { kind: 'images', id: chat.project_id, name: project?.id === chat.project_id ? project.name : '' } : null,
+  );
 
   const running = turns?.find((t) => t.status === 'queued' || t.status === 'running') ?? null;
   const model = models.find((m) => m.id === chat?.model_id) ?? models.find((m) => m.id === project?.model_id) ?? models[models.length - 1];
@@ -227,7 +232,7 @@ export default function ImageChatScreen() {
             icon="arrow-left"
             label="Back"
             color={m3.onSurface}
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+            onPress={leave}
           />
         )}
         <View style={styles.headerText}>
@@ -236,9 +241,7 @@ export default function ImageChatScreen() {
           </Text>
           {project ? (
             <Pressable
-              onPress={() =>
-                router.push({ pathname: '/images/[id]', params: { id: project.id, name: project.name } })
-              }
+              onPress={leave}
               hitSlop={6}
               style={styles.projectRow}
               accessibilityRole="link"
