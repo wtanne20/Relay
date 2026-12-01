@@ -1,8 +1,8 @@
 import * as Notifications from 'expo-notifications';
-import { DarkTheme, Stack, ThemeProvider, router } from 'expo-router';
+import { DarkTheme, Stack, ThemeProvider, router, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { AppState, Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { DialogHost } from '../components/Dialogs';
@@ -11,7 +11,10 @@ import { accent, m3, onAccentChange, space } from '../components/theme';
 import { IconButton } from '../components/ui';
 import { useWide } from '../lib/layout';
 import { ConnectionProvider, useConnection } from '../lib/connection';
-import { configureNotificationHandler, refreshPushRegistration } from '../lib/push';
+import { emit } from '../lib/events';
+import { answerFromNotification, configureNotificationHandler, refreshPushRegistration } from '../lib/push';
+import { watchAlways } from '../lib/watch';
+import { onShare, takeShare } from '../lib/share';
 
 configureNotificationHandler();
 
@@ -36,18 +39,63 @@ function PushBridge() {
 
   useEffect(() => {
     if (!response) return;
-    const id = response.notification.request.identifier;
+    const id = `${response.notification.request.identifier}:${response.actionIdentifier}`;
     if (handled.current === id) return;
+    if (response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) {
+      // Allow / Deny: answer it here, without opening the chat. Waits for
+      // the connection when the app was started by the button.
+      if (!client) return;
+      handled.current = id;
+      answerFromNotification(client, response).catch(() => undefined);
+      return;
+    }
     handled.current = id;
     const data = response.notification.request.content.data as { session_id?: unknown } | undefined;
     if (typeof data?.session_id === 'string') {
       router.push({ pathname: '/session/[id]', params: { id: data.session_id } });
     }
-  }, [response]);
+  }, [response, client]);
 
   useEffect(() => {
-    if (client) refreshPushRegistration(client).catch(() => undefined);
+    if (!client) return;
+    refreshPushRegistration(client).catch(() => undefined);
+    // Android may have stopped the background watcher; start it again
+    // whenever Relay comes back to the front.
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') watchAlways(client).catch(() => undefined);
+    });
+    return () => sub.remove();
   }, [client]);
+
+  return null;
+}
+
+/**
+ * Opens the share screen when another app shares something to Relay: on a
+ * cold start with the share, and when one arrives while Relay is open.
+ */
+function ShareBridge() {
+  const pathname = usePathname();
+  const here = useRef(pathname);
+  here.current = pathname;
+
+  useEffect(() => {
+    let alive = true;
+    const check = async () => {
+      const p = await takeShare();
+      if (!alive || !p) return;
+      if (here.current === '/share') emit('share');
+      else router.push('/share');
+    };
+    // Give the navigator a moment to mount on a cold start.
+    const t = setTimeout(check, 0);
+    const off = onShare(check);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+      off();
+    };
+  }, []);
 
   return null;
 }
@@ -125,6 +173,7 @@ export default function RootLayout() {
         <ThemeProvider value={theme}>
           <StatusBar style="light" />
           {Platform.OS !== 'web' ? <PushBridge /> : <WebStyles />}
+          {Platform.OS === 'android' ? <ShareBridge /> : null}
           {Platform.OS === 'web' ? <DialogHost /> : null}
           <Shell key={accentId}>
             <Stack
@@ -146,12 +195,26 @@ export default function RootLayout() {
               <Stack.Screen name="scan" options={{ title: 'Scan QR code', headerTransparent: true }} />
               <Stack.Screen name="pair" options={{ title: '' }} />
               <Stack.Screen name="agent" options={{ title: 'Agent settings' }} />
+              <Stack.Screen name="approvals" options={{ title: 'Always allowed' }} />
+              <Stack.Screen name="tools" options={{ title: 'Tools' }} />
+              <Stack.Screen name="browse" options={{ title: 'Browse and install' }} />
+              <Stack.Screen name="activity" options={{ title: 'Activity' }} />
               <Stack.Screen name="models" options={{ title: 'Choose model' }} />
               <Stack.Screen name="hub" options={{ title: 'Download models' }} />
               <Stack.Screen name="system-prompt" options={{ title: 'System prompt' }} />
               <Stack.Screen name="archived" options={{ title: 'Archived' }} />
+              <Stack.Screen name="tasks" options={{ title: 'Tasks' }} />
+              <Stack.Screen name="devices" options={{ title: 'Computers' }} />
               <Stack.Screen name="libraries" options={{ title: 'Model libraries' }} />
+              <Stack.Screen name="documents" options={{ title: 'Your documents' }} />
+              <Stack.Screen name="routing" options={{ title: 'Model routing' }} />
+              <Stack.Screen name="stats" options={{ title: 'Speed and memory' }} />
               <Stack.Screen name="project/instructions" options={{ title: 'Instructions' }} />
+              <Stack.Screen name="share" options={{ title: 'Send to Relay' }} />
+              <Stack.Screen name="images/[id]" options={{ title: 'Images' }} />
+              <Stack.Screen name="image/[id]" options={{ headerShown: false }} />
+              <Stack.Screen name="image-models" options={{ title: 'Image models' }} />
+              <Stack.Screen name="model3d" options={{ title: '3D view' }} />
             </Stack>
           </Shell>
         </ThemeProvider>

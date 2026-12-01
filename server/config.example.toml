@@ -20,7 +20,7 @@ shell = "powershell.exe"
 
 [agent]
 # Model round-trips per prompt before the agent stops.
-max_steps = 50
+max_steps = 100
 # run_command timeout when the model doesn't pick one.
 command_timeout_seconds = 120
 # "never" (fully autonomous), "commands" (ask before run_command) or
@@ -58,10 +58,13 @@ model_path = ""
 models_dirs = []
 # llama-server always binds to 127.0.0.1 on this port.
 port = 8080
-# Launched as: -m <model_path> --port <port> --jinja -ngl <gpu_layers>
+# Launched as: -m <model_path> --port <port> --jinja [-ngl <gpu_layers>]
 #   -c <context_size> --flash-attn <flash_attn> --cache-type-k <k>
 #   --cache-type-v <v> <extra_args...> --host 127.0.0.1
 context_size = 65536
+# 99 or more: -ngl is left out and llama-server puts as many layers on the
+# GPU as fit (--fit), so a model that is too big doesn't spill into shared
+# GPU memory. Lower numbers are passed as -ngl <gpu_layers>.
 gpu_layers = 99
 flash_attn = "on"
 cache_type_k = "q8_0"
@@ -72,6 +75,19 @@ health_timeout_seconds = 600
 model_name = "local"
 # Find/download llama.cpp and pick a model automatically when not set.
 auto_setup = true
+
+[images]
+# Image generation with stable-diffusion.cpp's sd-server. Empty path = look in
+# the data folder, then download the latest release on first use.
+sd_server_path = ""
+port = 8771
+# Extra folders with image model files (<data>/image-models is always used).
+model_dirs = []
+# Keep weights in RAM and move them to the GPU as needed (slower, less VRAM).
+offload_to_cpu = false
+# Stop sd-server after this many idle minutes (0 = keep it until a chat needs the GPU).
+idle_unload_minutes = 10
+extra_args = []
 
 [push]
 # Expo push notifications when a task finishes, fails, is stopped or needs

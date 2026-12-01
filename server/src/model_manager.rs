@@ -14,7 +14,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-use crate::config::{LlamaConfig, SharedConfig};
+use crate::config::{ALL_GPU_LAYERS, LlamaConfig, SharedConfig};
+use crate::gpu::Gpu;
 use crate::setup::{self, Hardware};
 
 const MAX_RESTARTS: usize = 3;
@@ -46,6 +47,22 @@ pub struct ModelStatus {
     pub since: String,
     /// 0..1 while downloading llama.cpp during first-run setup.
     pub progress: Option<f32>,
+    /// Set when the model doesn't fully fit on the GPU at this context, so
+    /// part of it runs from system memory and replies are slower.
+    pub gpu_fit: Option<GpuFit>,
+}
+
+/// The model doesn't fully fit in VRAM: llama.cpp keeps some layers in
+/// system memory. Found with llama-fit-params before each launch.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GpuFit {
+    /// Layers on the GPU; the rest run on the CPU from system memory.
+    pub gpu_layers: u32,
+    /// The context length the model was loaded with.
+    pub context_size: u32,
+    /// The largest context at which the whole model fits on the GPU, if any
+    /// does (otherwise a smaller quant is the fix).
+    pub fits_at_context: Option<u32>,
 }
 
 enum Cmd {
@@ -95,11 +112,20 @@ pub struct ModelManager {
     status: Arc<RwLock<ModelStatus>>,
     tx: mpsc::Sender<Cmd>,
     activity: Arc<Activity>,
+    /// How fast each model has written replies.
+    speeds: Arc<crate::stats::Speeds>,
+    /// Shared with the image model.
+    gpu: Arc<Gpu>,
 }
 
 impl ModelManager {
     /// Starts the supervisor task and returns immediately.
     pub fn start(shared: Arc<SharedConfig>, hardware: Hardware) -> Self {
+        Self::start_with_gpu(shared, hardware, Gpu::new())
+    }
+
+    /// Like [`ModelManager::start`], sharing the GPU with the image model.
+    pub fn start_with_gpu(shared: Arc<SharedConfig>, hardware: Hardware, gpu: Arc<Gpu>) -> Self {
         let cfg = shared.get().llama;
         let (data_dir, logs_dir) = shared.read(|l| (l.data_dir.clone(), l.logs_dir()));
         let status = Arc::new(RwLock::new(ModelStatus {
@@ -112,6 +138,7 @@ impl ModelManager {
             recent_restarts: 0,
             since: crate::db::now(),
             progress: None,
+            gpu_fit: None,
         }));
         let (tx, rx) = mpsc::channel(16);
         let activity = Arc::new(Activity {
@@ -119,6 +146,7 @@ impl ModelManager {
             last_used: std::sync::Mutex::new(Instant::now()),
         });
         let sup = Supervisor {
+            gpu: gpu.clone(),
             activity: activity.clone(),
             cfg,
             shared,
@@ -130,11 +158,46 @@ impl ModelManager {
             http: reqwest::Client::new(),
         };
         tokio::spawn(sup.run());
-        Self {
+        let this = Self {
             status,
             tx,
             activity,
+            speeds: Arc::default(),
+            gpu: gpu.clone(),
+        };
+        let stopper = this.clone();
+        let busy = this.clone();
+        gpu.set_chat_hooks(
+            Arc::new(move || {
+                let m = stopper.clone();
+                Box::pin(async move { m.unload_and_wait().await })
+            }),
+            Arc::new(move || busy.in_use()),
+        );
+        this
+    }
+
+    /// Unloads the model and waits (up to 30 s) until llama-server stopped.
+    pub async fn unload_and_wait(&self) {
+        if !self.gpu.is_chat_loaded() {
+            // Not running, but maybe waiting to load: keep it unloaded.
+            let _ = self.tx.try_send(Cmd::Unload);
+            return;
         }
+        self.unload().await;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.gpu.is_chat_loaded() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    pub fn gpu(&self) -> &Arc<Gpu> {
+        &self.gpu
+    }
+
+    /// Writing speeds per model since Relay started.
+    pub fn speeds(&self) -> &crate::stats::Speeds {
+        &self.speeds
     }
 
     /// Notes that the model is wanted (a chat was opened or a prompt sent),
@@ -229,6 +292,7 @@ impl ModelManager {
 }
 
 struct Supervisor {
+    gpu: Arc<Gpu>,
     activity: Arc<Activity>,
     /// Snapshot taken at the start of each lifecycle.
     cfg: LlamaConfig,
@@ -327,6 +391,7 @@ impl Supervisor {
         }
         loop {
             let outcome = self.run_once().await;
+            self.gpu.chat_running(false);
             match outcome {
                 Outcome::Unloaded => {
                     failures.clear();
@@ -446,6 +511,11 @@ impl Supervisor {
             .unwrap_or_else(|e| e.into_inner())
             .model_path = self.cfg.model_path.clone();
 
+        // The image model may be on the GPU: wait for its picture, then stop it.
+        if let Some(outcome) = self.claim_gpu().await {
+            return outcome;
+        }
+
         let mut child = match self.spawn().await {
             Ok(c) => c,
             Err(e) => {
@@ -455,6 +525,7 @@ impl Supervisor {
             }
         };
         let pid = child.id();
+        self.gpu.chat_running(true);
         self.set(
             ModelState::Starting,
             Some("Loading model".into()),
@@ -516,6 +587,29 @@ impl Supervisor {
                         kill(&mut child).await;
                         return Outcome::Unloaded;
                     }
+                }
+            }
+        }
+    }
+
+    /// Takes the GPU from the image model. Some(outcome) if a command came
+    /// first (an unload, restart or shutdown).
+    async fn claim_gpu(&mut self) -> Option<Outcome> {
+        let status = self.status.clone();
+        let gpu = self.gpu.clone();
+        let claim = gpu.claim_for_chat(move || {
+            let mut s = status.write().unwrap_or_else(|e| e.into_inner());
+            s.message = Some("Waiting for a picture to finish".into());
+        });
+        tokio::pin!(claim);
+        loop {
+            tokio::select! {
+                _ = &mut claim => return None,
+                cmd = self.rx.recv() => {
+                    if matches!(cmd, Some(Cmd::Wake)) {
+                        continue;
+                    }
+                    return Some(cmd_outcome(cmd));
                 }
             }
         }
@@ -651,15 +745,51 @@ impl Supervisor {
         ];
         args.extend(sanitize_args(&self.cfg.server_args()));
         // A vision file next to the model lets it read pictures.
+        let mut mmproj_mib = 0;
         if !args
             .iter()
             .any(|a| a.starts_with("--mmproj") || a == "--no-mmproj" || a == "-mm")
             && let Some(p) = crate::images::mmproj_for(Path::new(&self.cfg.model_path))
         {
             tracing::info!("vision file: {}", p.display());
+            mmproj_mib = std::fs::metadata(&p).map_or(0, |m| m.len() / (1024 * 1024));
             args.push("--mmproj".into());
             args.push(p.to_string_lossy().into_owned());
         }
+
+        // With -ngl left out, llama-server's --fit keeps what doesn't fit in
+        // VRAM in system memory. That works but is slower, so find out
+        // whether it will happen and tell the person.
+        let auto_layers = self.cfg.gpu_layers >= ALL_GPU_LAYERS
+            && !self.hardware.gpus.is_empty()
+            && !args
+                .iter()
+                .any(|a| matches!(a.as_str(), "-ngl" | "--gpu-layers" | "--n-gpu-layers"));
+        let mut fit = None;
+        if auto_layers {
+            // --fit doesn't count the vision file, which loads after it.
+            let margin = FIT_MARGIN_MIB + mmproj_mib;
+            if !args.iter().any(|a| a == "-fitt" || a == "--fit-target") {
+                args.extend(["-fitt".into(), margin.to_string()]);
+            }
+            fit = check_fit(&exe, &self.cfg, margin).await;
+            match &fit {
+                Some(f) => tracing::warn!(
+                    "model doesn't fully fit in VRAM at {} context: {} layers on the GPU, the rest in system memory (fits fully at {})",
+                    f.context_size,
+                    f.gpu_layers,
+                    f.fits_at_context
+                        .map_or("no context".into(), |c| c.to_string()),
+                ),
+                None => {
+                    tracing::info!("model fits in VRAM (or llama-fit-params isn't there to check)")
+                }
+            }
+        }
+        self.status
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .gpu_fit = fit;
 
         tokio::fs::create_dir_all(&self.logs_dir).await?;
         let log_path = self.logs_dir.join("llama-server.log");
@@ -707,6 +837,89 @@ impl Supervisor {
         }
         Ok(child)
     }
+}
+
+/// llama.cpp's default --fit margin, in MiB.
+const FIT_MARGIN_MIB: u64 = 1024;
+
+fn fit_exe(server: &Path) -> PathBuf {
+    server.with_file_name(if cfg!(windows) {
+        "llama-fit-params.exe"
+    } else {
+        "llama-fit-params"
+    })
+}
+
+/// Arguments for llama-fit-params that use memory the way llama-server will.
+fn fit_args(cfg: &LlamaConfig, context: u32, margin_mib: u64) -> Vec<String> {
+    vec![
+        "-m".into(),
+        cfg.model_path.clone(),
+        "-c".into(),
+        context.to_string(),
+        "--flash-attn".into(),
+        cfg.flash_attn.clone(),
+        "--cache-type-k".into(),
+        cfg.cache_type_k.clone(),
+        "--cache-type-v".into(),
+        cfg.cache_type_v.clone(),
+        "-fitt".into(),
+        margin_mib.to_string(),
+    ]
+}
+
+/// The `-c N -ngl M` line llama-fit-params prints. M is -1 when the whole
+/// model fits as it is.
+fn parse_fit(stdout: &str) -> Option<(u32, i64)> {
+    let line = stdout.lines().rev().find(|l| l.contains("-ngl"))?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let after = |flag: &str| {
+        let i = words.iter().position(|w| *w == flag)?;
+        words.get(i + 1).copied()
+    };
+    Some((after("-c")?.parse().ok()?, after("-ngl")?.parse().ok()?))
+}
+
+async fn run_fit(exe: &Path, args: &[String]) -> Option<(u32, i64)> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_fit(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// None when the model fits on the GPU, or when this can't be checked
+/// (no llama-fit-params next to llama-server, or it failed).
+async fn check_fit(server: &Path, cfg: &LlamaConfig, margin_mib: u64) -> Option<GpuFit> {
+    let exe = fit_exe(server);
+    if !exe.is_file() {
+        return None;
+    }
+    let (_, ngl) = run_fit(&exe, &fit_args(cfg, cfg.context_size, margin_mib)).await?;
+    if ngl < 0 {
+        return None;
+    }
+    // -c 0: let it shrink the context until the model fits.
+    let fits_at_context = match run_fit(&exe, &fit_args(cfg, 0, margin_mib)).await {
+        Some((c, -1)) if c > 0 && c < cfg.context_size => Some(c),
+        _ => None,
+    };
+    Some(GpuFit {
+        gpu_layers: ngl as u32,
+        context_size: cfg.context_size,
+        fits_at_context,
+    })
 }
 
 fn cmd_outcome(cmd: Option<Cmd>) -> Outcome {
@@ -760,6 +973,15 @@ async fn pipe_to_log<R: AsyncRead + Unpin>(r: R, log: Arc<Mutex<tokio::fs::File>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_fit_params_output() {
+        let out =
+            "llama_fit_params: printing fitted CLI arguments to stdout...\n-c 262144 -ngl 58\n";
+        assert_eq!(parse_fit(out), Some((262144, 58)));
+        assert_eq!(parse_fit("-c 131072 -ngl -1\n"), Some((131072, -1)));
+        assert_eq!(parse_fit("error: no model\n"), None);
+    }
 
     #[test]
     fn sanitize_forces_localhost() {

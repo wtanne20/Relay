@@ -8,12 +8,17 @@
 //! - tool result  -> a short final answer
 //! - user text mentioning "hello.txt" -> write_file(hello.txt, "hi")
 //! - user text starting with "run:"   -> run_command(<rest>)
+//! - user text "tool:<name> <json>"   -> calls <name> with <json> as arguments
 //! - user text containing "slow"      -> streams text slowly (for stop tests)
+//! - user text containing "steer me"  -> a reply that takes about a second
 //! - user text containing "write code" -> slowly writes a longer app.py
 //! - user text containing "edit code"  -> slowly edits app.py
 //! - anything else                    -> echoes the prompt
 //! - a non-streaming request          -> a chat title, or a summary when
-//!   Relay asks for one
+//!   Relay asks for one, or a task's notification line, or a task
+//!   leader's review verdict (fail when the evidence says "MOCK_FAIL")
+//! - in a task leader's worker chat, a tool result -> the report tool,
+//!   then (after the report) a short final answer
 //!
 //! Streams end with a usage chunk counting a token per 3 bytes of messages,
 //! and with `ctx_tokens` set, longer requests are refused the way
@@ -141,8 +146,26 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
         }))
         .into_response();
     }
+    if system.starts_with("You write the text of a phone notification") {
+        return axum::Json(json!({
+            "choices": [{"message": {"role": "assistant", "content": "\"Mock task summary: all done.\""}}]
+        }))
+        .into_response();
+    }
+    if body.pointer("/response_format/type").and_then(Value::as_str) == Some("json_schema") {
+        let evidence = body["messages"][1]["content"].as_str().unwrap_or("");
+        let verdict = if evidence.contains("MOCK_FAIL") {
+            json!({"verdict": "fail", "reason": "Mock review: the file says MOCK_FAIL."})
+        } else {
+            json!({"verdict": "pass", "reason": "Mock review: the work matches the user's words."})
+        };
+        return axum::Json(json!({
+            "choices": [{"message": {"role": "assistant", "content": verdict.to_string()}}]
+        }))
+        .into_response();
+    }
     if body.get("stream").and_then(Value::as_bool) != Some(true) {
-        // Relay's only non-streaming request is the chat title.
+        // Otherwise Relay's only non-streaming request is the chat title.
         return axum::Json(json!({
             "choices": [{"message": {"role": "assistant", "content": "\"Mock chat title.\""}}]
         }))
@@ -197,7 +220,91 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
 
     let mut delay = Duration::from_millis(5);
     let mut chunks = vec![chunk(json!({"role": "assistant", "content": null}), None)];
-    if role == "tool" {
+    let worker = system.contains("# You are a worker");
+    let last_tool = messages
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "assistant")
+        .and_then(|m| m.pointer("/tool_calls/0/function/name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    // A task leader given a plain request plans two steps: one that a
+    // worker can do (hello.txt) and one it can't (it never reports), then
+    // sums up. Prompts starting with "tool:" are left to the tests.
+    let last_user = messages
+        .iter()
+        .rposition(|m| m["role"] == "user")
+        .unwrap_or(0);
+    let user_text = messages
+        .get(last_user)
+        .and_then(|m| m["content"].as_str())
+        .unwrap_or("")
+        .to_string();
+    let leading = system.contains("# You are this project's task leader") && !user_text.starts_with("tool:");
+    let delegated = messages[last_user..]
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .count();
+    let edit = user_text.to_lowercase().starts_with("change");
+    if leading && edit && delegated == 0 {
+        let quote: String = user_text.split(['.', '\n']).next().unwrap_or("").trim().chars().take(200).collect();
+        chunks.push(chunk(json!({"reasoning_content": "Step 1 made hello.txt, so its worker carries on."}), None));
+        chunks.extend(tool_call_chunks(
+            &format!("call_{n}"),
+            "delegate",
+            &json!({
+                "goal": "Change hello.txt so it says hi there instead of hi.",
+                "files": ["hello.txt"],
+                "user_words": [quote],
+                "constraints": [],
+                "continue_step": 1,
+                "done_when": [{"kind": "file_contains", "path": "hello.txt", "text": "hi"}]
+            }),
+        ));
+    } else if leading && edit {
+        chunks.extend(text_chunks("Done: step 1's worker updated hello.txt in the same chat, and it passed the checks and the review."));
+    } else if leading && delegated < 2 {
+        let quote: String = user_text.split(['.', '\n']).next().unwrap_or("").trim().chars().take(200).collect();
+        let brief = if delegated == 0 {
+            json!({
+                "goal": "Create hello.txt in the project folder containing the word hi.",
+                "files": [],
+                "user_words": [quote],
+                "constraints": ["Change no other files."],
+                "done_when": [
+                    {"kind": "file_exists", "path": "hello.txt"},
+                    {"kind": "file_contains", "path": "hello.txt", "text": "hi"}
+                ]
+            })
+        } else {
+            json!({
+                "goal": "Write README.md explaining what hello.txt is for, in two sentences.",
+                "files": [],
+                "user_words": [quote],
+                "constraints": [],
+                "done_when": [{"kind": "file_contains", "path": "README.md", "text": "hello.txt"}]
+            })
+        };
+        chunks.push(chunk(json!({"reasoning_content": "Next step goes to a worker."}), None));
+        chunks.extend(tool_call_chunks(&format!("call_{n}"), "delegate", &brief));
+    } else if leading {
+        chunks.extend(text_chunks(
+            "Here's where things stand:\n\n- **hello.txt**: done. It says hi, and it passed Relay's checks and the review.\n- **README.md**: not done. The worker said it was finished, but Relay's check found no README.md, so I didn't count it.\n\nWant me to try the README again as a smaller step?",
+        ));
+    } else if role == "tool" && worker && last_tool != "report" {
+        let changed: Vec<String> = messages
+            .iter()
+            .filter_map(|m| m.pointer("/tool_calls/0/function"))
+            .filter(|f| f["name"] == "write_file")
+            .filter_map(|f| serde_json::from_str::<Value>(f["arguments"].as_str().unwrap_or("")).ok())
+            .filter_map(|a| a["path"].as_str().map(str::to_string))
+            .collect();
+        chunks.extend(tool_call_chunks(
+            &format!("call_{n}"),
+            "report",
+            &json!({"status": "done", "changed_files": changed, "summary": "Wrote the file the task asked for.", "uncertain": []}),
+        ));
+    } else if role == "tool" {
         let first = content.lines().next().unwrap_or("").to_string();
         chunks.push(chunk(
             json!({"reasoning_content": "The tool finished."}),
@@ -206,7 +313,11 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
         chunks.extend(text_chunks(&format!("Done. Tool said: {first}")));
     } else {
         let lower = content.to_lowercase();
-        if lower.contains("hello.txt") {
+        if let Some(rest) = content.strip_prefix("tool:") {
+            let (name, args) = rest.trim().split_once(' ').unwrap_or((rest.trim(), "{}"));
+            let args: Value = serde_json::from_str(args).unwrap_or_else(|_| json!({}));
+            chunks.extend(tool_call_chunks(&format!("call_{n}"), name, &args));
+        } else if lower.contains("hello.txt") {
             chunks.push(chunk(
                 json!({"reasoning_content": "I should create the file."}),
                 None,
@@ -216,6 +327,16 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
                 "write_file",
                 &json!({"path": "hello.txt", "content": "hi"}),
             ));
+        } else if let Some(q) = content.strip_prefix("docs:") {
+            chunks.extend(tool_call_chunks(
+                &format!("call_{n}"),
+                "search_documents",
+                &json!({"query": q.trim()}),
+            ));
+        } else if let Some(rest) = content.strip_prefix("tool:") {
+            let (name, args) = rest.trim().split_once(' ').unwrap_or((rest.trim(), "{}"));
+            let args: Value = serde_json::from_str(args).unwrap_or_else(|_| json!({}));
+            chunks.extend(tool_call_chunks(&format!("call_{n}"), name, &args));
         } else if let Some(cmd) = content.strip_prefix("run:") {
             chunks.extend(tool_call_chunks(
                 &format!("call_{n}"),
@@ -258,6 +379,35 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
                 ));
             }
             chunks.push(chunk(json!({}), Some("tool_calls")));
+        } else if lower.contains("which reply style") {
+            // Says which formatting instructions it was given.
+            let style = if system.contains("# Voice conversation")
+                && !system.contains("# How to format answers")
+            {
+                "spoken"
+            } else {
+                "written"
+            };
+            chunks.extend(text_chunks(&format!("Style: {style}")));
+        } else if lower.contains("steer me") {
+            // Long enough to send a message while it's being written.
+            delay = Duration::from_millis(100);
+            chunks.extend(text_chunks("Working on it, one careful step at a time."));
+        } else if lower.contains("formatted answer") {
+            // A Markdown reply, for trying out how answers stream in.
+            delay = Duration::from_millis(35);
+            chunks.push(chunk(json!({"reasoning_content": "Lay it out with a list and some code."}), None));
+            chunks.extend(text_chunks(concat!(
+                "Here's how **streaming** works in Relay.\n\n",
+                "## The steps\n\n",
+                "1. The model sends a few tokens at a time.\n",
+                "2. Relay forwards them over the WebSocket.\n",
+                "3. The app shows them at an even pace, already formatted.\n\n",
+                "A quick example:\n\n",
+                "```python\ndef greet(name):\n    return f\"Hello, {name}!\"\n```\n\n",
+                "That's all: see [the API notes](https://example.com/api) for the event names, ",
+                "and use `text_delta` for the text itself."
+            )));
         } else if lower.contains("slow") {
             delay = Duration::from_millis(200);
             chunks.extend(text_chunks(&"word ".repeat(200)));
@@ -268,7 +418,11 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
     }
     chunks.push(format!(
         "data: {}\n\n",
-        json!({"choices": [], "usage": {"prompt_tokens": tokens, "completion_tokens": 10}})
+        json!({
+            "choices": [],
+            "usage": {"prompt_tokens": tokens, "completion_tokens": 10},
+            "timings": {"prompt_n": tokens, "prompt_per_second": 500.0, "predicted_n": 10, "predicted_per_second": 40.0}
+        })
     ));
     chunks.push("data: [DONE]\n\n".to_string());
 

@@ -3,17 +3,20 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { LocationChip } from '../../components/Location';
 import { ModelChip, ModelSheet, modelLabel } from '../../components/ModelPicker';
 import { Sheet } from '../../components/Sheet';
+import { Spinner } from '../../components/Spinner';
 import { m3, radius, space, type } from '../../components/theme';
-import { Banner, Button, EmptyState, Fab, Field, IconButton, StatusBadge } from '../../components/ui';
+import { Banner, Button, EmptyState, Fab, Field, IconButton, Icon, StatusBadge } from '../../components/ui';
 import { emit } from '../../lib/events';
 import { alert } from '../../components/Dialogs';
 import { describeError } from '../../lib/api';
 import { usePageStyle } from '../../lib/layout';
 import { useClient } from '../../lib/connection';
 import { relativeTime } from '../../lib/format';
-import { CHATS_ID, type Project, type Session } from '../../lib/types';
+import { autoRow, useRouting } from '../../lib/routing';
+import { CHATS_ID, runningTaskNames, workingLabel, type Project, type Session } from '../../lib/types';
 
 const POLL_MS = 5000;
 
@@ -29,6 +32,7 @@ export default function SessionsScreen() {
   const [renaming, setRenaming] = useState<Session | null>(null);
   const [project, setProject] = useState<Project | null>(null);
   const [loaded, setLoaded] = useState<string | null>(null);
+  const routing = useRouting();
   const [picking, setPicking] = useState(false);
   const plain = id === CHATS_ID;
 
@@ -42,15 +46,24 @@ export default function SessionsScreen() {
       .model()
       .then((m) => setLoaded(m.default_model || m.model_path || null))
       .catch(() => undefined);
-  }, [client, id]);
+  }, [client, id, plain]);
   const [, setTick] = useState(0);
+  /** Running task names by chat, so a busy chat says which task it is. */
+  const [taskNames, setTaskNames] = useState<Record<string, string>>({});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(async () => {
     if (!client || !id) return;
     try {
-      setSessions(await client.sessions(id));
+      const list = await client.sessions(id);
+      setSessions(list);
       setError(null);
+      if (list.some((s) => s.status === 'running')) {
+        client
+          .queue()
+          .then((q) => setTaskNames(runningTaskNames(q)))
+          .catch(() => undefined);
+      }
     } catch (e) {
       setError(describeError(e));
     }
@@ -87,6 +100,20 @@ export default function SessionsScreen() {
       router.push({ pathname: '/session/[id]', params: { id: s.id, title: s.title } });
     } catch (e) {
       alert('Could not start a chat', describeError(e));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const leaders = (sessions ?? []).filter((s) => s.kind === 'leader');
+  const newLeader = async () => {
+    setCreating(true);
+    try {
+      const s = await client.createSession(id, undefined, 'leader');
+      emit('chats');
+      router.push({ pathname: '/session/[id]', params: { id: s.id, title: s.title } });
+    } catch (e) {
+      alert('Could not start a task leader', describeError(e));
     } finally {
       setCreating(false);
     }
@@ -156,8 +183,41 @@ export default function SessionsScreen() {
               <Text style={[type.bodyMedium, styles.modelLabel]}>
                 {plain ? 'Model for new chats' : 'Model for this project'}
               </Text>
-              <ModelChip model={project?.model} fallback={loaded} onPress={() => setPicking(true)} />
+              <ModelChip model={project?.model} fallback={loaded} auto={!!routing} onPress={() => setPicking(true)} />
             </View>
+            {!plain && project ? (
+              <View style={styles.whereRow}>
+                <LocationChip location={project.location} onPress={() => router.push('/devices')} />
+                <Text style={[type.bodySmall, styles.wherePath]} numberOfLines={1} ellipsizeMode="middle">
+                  {project.path}
+                </Text>
+              </View>
+            ) : null}
+            {!plain && project ? (
+              <View style={styles.leaderCard}>
+                <View style={styles.leaderIcon}>
+                  <Icon name="sitemap-outline" size={22} color={m3.primary} />
+                </View>
+                <View style={styles.grow}>
+                  <Text style={[type.titleSmall, { color: m3.onSurface }]}>Task leader</Text>
+                  <Text style={[type.bodySmall, styles.leaderBody]}>
+                    For bigger jobs: it splits the work into small steps, hands each to a fresh worker chat and checks
+                    every result before the next one.
+                  </Text>
+                </View>
+                {leaders.length ? (
+                  <Button
+                    title="Open"
+                    variant="tonal"
+                    onPress={() =>
+                      router.push({ pathname: '/session/[id]', params: { id: leaders[0].id, title: leaders[0].title } })
+                    }
+                  />
+                ) : (
+                  <Button title="Start" variant="tonal" onPress={newLeader} loading={creating} />
+                )}
+              </View>
+            ) : null}
             {sessions && sessions.length > 0 ? (
               <Text style={[type.titleSmall, styles.section]}>Recent chats</Text>
             ) : null}
@@ -183,7 +243,16 @@ export default function SessionsScreen() {
         renderItem={({ item, index }) => {
           const first = index === 0;
           const last = index === (sessions?.length ?? 0) - 1;
-          const sub = item.status === 'error' && item.error ? item.error : relativeTime(item.updated_at);
+          const working = item.status === 'running';
+          const sub = working
+            ? item.kind === 'leader'
+              ? 'Leading…'
+              : workingLabel(taskNames[item.id])
+            : item.kind === 'worker' && item.status === 'idle'
+              ? 'Waiting its turn'
+            : item.status === 'error' && item.error
+              ? item.error
+              : relativeTime(item.updated_at);
           return (
             <View style={[styles.itemWrap, first && styles.itemFirst, last && styles.itemLast]}>
               <View style={styles.rowOuter}>
@@ -195,15 +264,23 @@ export default function SessionsScreen() {
                   accessibilityLabel={item.title}
                   accessibilityHint="Opens the chat. Long press to rename or delete."
                 >
+                  {item.kind ? (
+                    <Icon
+                      name={item.kind === 'leader' ? 'sitemap-outline' : 'subdirectory-arrow-right'}
+                      size={18}
+                      color={item.kind === 'leader' ? m3.primary : m3.onSurfaceVariant}
+                    />
+                  ) : null}
                   <View style={styles.grow}>
                     <Text style={type.bodyLarge} numberOfLines={1}>
                       {item.title}
                     </Text>
-                    <Text style={type.bodyMedium} numberOfLines={1}>
+                    <Text style={[type.bodyMedium, working && styles.working]} numberOfLines={1}>
                       {sub}
                     </Text>
                   </View>
-                  {item.status !== 'idle' ? <StatusBadge status={item.status} /> : null}
+                  {working ? <Spinner size={18} /> : null}
+                  {item.status !== 'idle' && !working ? <StatusBadge status={item.status} /> : null}
                 </Pressable>
                 <IconButton
                   icon="dots-vertical"
@@ -226,8 +303,14 @@ export default function SessionsScreen() {
         visible={picking}
         onClose={() => setPicking(false)}
         value={project?.model}
-        defaultTitle="The default model"
-        defaultBody={loaded ? `Now: ${modelLabel(loaded)}` : 'The model chosen in Settings'}
+        defaultTitle={routing ? 'Auto' : 'The default model'}
+        defaultBody={
+          routing
+            ? autoRow(routing, loaded).body
+            : loaded
+              ? `Now: ${modelLabel(loaded)}`
+              : 'The model chosen in Settings'
+        }
         onPick={async (path) => setProject(await client.updateProject(id, { model: path }))}
       />
       <RenameSheet
@@ -294,6 +377,7 @@ function RenameSheet({
 }
 
 const styles = StyleSheet.create({
+  working: { color: m3.primary },
   flex: { flex: 1, backgroundColor: m3.surface },
   grow: { flex: 1, minWidth: 0 },
   list: { paddingHorizontal: space.lg, paddingTop: space.sm },
@@ -302,6 +386,8 @@ const styles = StyleSheet.create({
   itemFirst: { borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl, paddingTop: space.xs },
   itemLast: { borderBottomLeftRadius: radius.xl, borderBottomRightRadius: radius.xl, paddingBottom: space.xs },
   row: {
+    flex: 1,
+    minWidth: 0,
     minHeight: 72,
     flexDirection: 'row',
     alignItems: 'center',
@@ -322,5 +408,46 @@ const styles = StyleSheet.create({
     marginLeft: space.xs,
   },
   modelLabel: { color: m3.onSurfaceVariant },
+  whereRow: { gap: 4, marginHorizontal: space.xs, marginBottom: space.md },
+  wherePath: { color: m3.onSurfaceVariant, marginLeft: space.md },
+  deviceChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    backgroundColor: m3.surfaceContainerHighest,
+    borderRadius: 999,
+    paddingHorizontal: space.md,
+    paddingVertical: space.xs,
+  },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  deviceOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    minHeight: 56,
+    paddingHorizontal: space.md,
+    borderRadius: radius.md,
+  },
+  leaderCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    backgroundColor: m3.surfaceContainerLow,
+    borderRadius: radius.xl,
+    paddingVertical: space.md,
+    paddingLeft: space.lg,
+    paddingRight: space.md,
+    marginBottom: space.md,
+  },
+  leaderIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: m3.surfaceContainerHigh,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  leaderBody: { color: m3.onSurfaceVariant, marginTop: 2 },
+  sheetHint: { marginBottom: space.md, lineHeight: 20 },
   sheetActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: space.sm, marginTop: space.sm },
 });
