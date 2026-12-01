@@ -532,7 +532,7 @@ async fn settings_skills_and_approvals() {
     let s = h.get("/settings").await;
     assert_eq!(s["settings"]["agent"]["max_steps"], 100);
     assert_eq!(s["settings"]["sampling"]["temperature"], 0.6);
-    assert_eq!(s["tools"].as_array().map(Vec::len), Some(8));
+    assert_eq!(s["tools"].as_array().map(Vec::len), Some(9));
     assert!(
         s["settings"].get("token").is_none(),
         "token must not be exposed"
@@ -2322,7 +2322,7 @@ async fn messages_sent_while_the_agent_works_steer_it() {
 async fn custom_tools_are_added_edited_and_run_as_quoted_commands() {
     let h = Harness::start().await;
     let tools = h.get("/tools").await;
-    assert_eq!(tools["builtin"].as_array().map(Vec::len), Some(8));
+    assert_eq!(tools["builtin"].as_array().map(Vec::len), Some(9));
     assert_eq!(tools["custom"], json!([]));
     let run = &tools["builtin"].as_array().expect("builtin")[4];
     assert_eq!(run["name"], "run_command");
@@ -2733,4 +2733,104 @@ async fn mcp_servers_connect_and_their_tools_go_through_approvals() {
     assert_eq!(v["ok"], false);
     assert!(v["error"].as_str().unwrap_or("").contains("401"), "{v}");
     let _ = std::fs::remove_dir_all(&h.dir);
+}
+
+#[tokio::test]
+async fn agent_notifications_progress_questions_and_done() {
+    let h = Harness::start().await;
+    let start = h.get("/notices").await["last_id"].as_i64().expect("last_id");
+    let dir = h.dir.join("notify");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let (_, v) = h.post("/projects", json!({"path": dir.to_string_lossy()})).await;
+    let pid = v["project"]["id"].as_str().expect("id").to_string();
+    let (_, v) = h.post(&format!("/projects/{pid}/sessions"), json!({})).await;
+    let sid = v["session"]["id"].as_str().expect("id").to_string();
+    let mut ws = h.ws(&sid).await;
+    assert_eq!(ws.next().await["type"], "hello");
+    let prompt_path = format!("/sessions/{sid}/prompt");
+    let prompt = |text: &str| h.post(&prompt_path, json!({ "content": text }));
+
+    // --- an update with progress ---
+    let (st, _) = prompt(r#"tool:notify {"message":"Copied 40 of 100 files.","progress":40}"#).await;
+    assert_eq!(st, 202);
+    let ev = ws.until_type("notify").await;
+    assert_eq!((ev["kind"].as_str(), ev["progress"].as_u64()), (Some("update"), Some(40)), "{ev}");
+    let result = ws.until_type("tool_result").await;
+    assert_eq!(result["is_error"], false, "{result}");
+    ws.until_status(&["done", "error", "stopped"]).await;
+
+    // --- a question answered with a quick reply ---
+    let (st, _) = prompt(r#"tool:notify {"title":"Cleanup","message":"Delete the 3 old backups?","replies":["Yes","No"]}"#).await;
+    assert_eq!(st, 202);
+    let q = ws.until_type("question").await;
+    let qid = q["question"]["id"].as_str().expect("id").to_string();
+    assert_eq!(q["question"]["replies"], json!(["Yes", "No"]));
+    assert_eq!(q["question"]["title"], "Cleanup");
+    // A client connecting now sees it in hello.
+    let mut ws2 = h.ws(&sid).await;
+    assert_eq!(ws2.next().await["pending_question"]["id"], qid.as_str());
+    let (st, _) = h.post(&format!("/sessions/{sid}/answer"), json!({"question_id": qid, "answer": "  "})).await;
+    assert_eq!(st, 400);
+    let (st, v) = h.post(&format!("/sessions/{sid}/answer"), json!({"question_id": qid, "answer": "Yes"})).await;
+    assert_eq!((st, v["late"].as_bool()), (200, Some(false)), "{v}");
+    let answered = ws.until_type("question_answered").await;
+    assert_eq!(answered["answer"], "Yes");
+    let result = ws.until_type("tool_result").await;
+    assert_eq!(result["content"], "The user answered: Yes", "{result}");
+    ws.until_status(&["done", "error", "stopped"]).await;
+    // Answering again once nothing waits (and nothing runs) is refused.
+    let (st, _) = h.post(&format!("/sessions/{sid}/answer"), json!({"question_id": qid, "answer": "No"})).await;
+    assert_eq!(st, 409);
+
+    // --- a typed message answers a waiting question ---
+    let (st, _) = prompt(r#"tool:notify {"kind":"question","message":"Which folder?"}"#).await;
+    assert_eq!(st, 202);
+    ws.until_type("question").await;
+    let (st, v) = h.post(&format!("/sessions/{sid}/steer"), json!({"text": "The Photos one"})).await;
+    assert_eq!(st, 202, "{v}");
+    let result = ws.until_type("tool_result").await;
+    assert_eq!(result["content"], "The user answered: The Photos one", "{result}");
+    ws.until_status(&["done", "error", "stopped"]).await;
+
+    // --- "done" replaces Relay's own summary ---
+    let (st, _) = prompt(r#"tool:notify {"kind":"done","title":"Backup","message":"Backed up 12 files to D:."}"#).await;
+    assert_eq!(st, 202);
+    ws.until_status(&["done", "error", "stopped"]).await;
+    let mut latest = Value::Null;
+    for _ in 0..50 {
+        latest = h.get(&format!("/notices?session={sid}")).await["notices"][0].clone();
+        if latest["title"] == "Backup" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(latest["status"], "done", "{latest}");
+    assert_eq!(latest["title"], "Backup", "{latest}");
+    assert_eq!(latest["summary"], "Backed up 12 files to D:.", "{latest}");
+
+    // The log the phone and desktop check in with has them all, in order.
+    let all = h.get(&format!("/notices?after={start}&limit=50")).await;
+    let mine: Vec<&Value> = all["notices"]
+        .as_array()
+        .expect("arr")
+        .iter()
+        .filter(|n| n["status"] == "update" || n["status"] == "question")
+        .collect();
+    assert_eq!(mine.len(), 3, "{all}");
+    assert_eq!((mine[0]["progress"].as_u64(), mine[0]["summary"].as_str()), (Some(40), Some("Copied 40 of 100 files.")));
+    assert_eq!(mine[1]["replies"], json!(["Yes", "No"]));
+    assert_eq!(mine[1]["question_id"], qid.as_str());
+    assert_eq!(mine[1]["answer"], "Yes");
+    assert_eq!(mine[2]["answer"], "The Photos one");
+
+    // --- turned off: the tool isn't offered and calls are refused ---
+    let (st, _) = h
+        .req(reqwest::Method::PATCH, "/settings", Some(json!({"agent": {"tools": {"notify": false}}})))
+        .await;
+    assert_eq!(st, 200);
+    let (st, _) = prompt(r#"tool:notify {"message":"hi"}"#).await;
+    assert_eq!(st, 202);
+    let result = ws.until_type("tool_result").await;
+    assert_eq!(result["is_error"], true, "{result}");
+    ws.until_status(&["done", "error", "stopped"]).await;
 }

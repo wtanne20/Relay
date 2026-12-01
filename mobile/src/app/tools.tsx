@@ -33,6 +33,7 @@ const TOOL_ICONS: Record<string, IconName> = {
   web_search: 'magnify',
   fetch_url: 'web',
   search_documents: 'file-search-outline',
+  notify: 'bell-ring-outline',
 };
 
 const EMPTY_TOOL: CustomTool = {

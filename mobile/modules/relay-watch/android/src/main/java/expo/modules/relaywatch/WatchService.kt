@@ -119,6 +119,7 @@ class WatchService : Service() {
       baseUrl = url.trimEnd('/')
       token = tok
       scheme = intent.getStringExtra(EXTRA_SCHEME) ?: "relay"
+      Notifier.saveServer(this, baseUrl, token)
       idlePolls = 0
       lastReached = System.currentTimeMillis()
       // The chat that just started counts as running even if it finishes
@@ -270,7 +271,31 @@ class WatchService : Service() {
         val ev = try { JSONObject(text) } catch (e: Exception) { return }
         val approval = when (ev.optString("type")) {
           "approval_request" -> ev.optJSONObject("approval")
-          "hello" -> ev.optJSONObject("pending_approval")
+          "hello" -> {
+            ask(id, ev.optJSONObject("pending_question"))
+            ev.optJSONObject("pending_approval")
+          }
+          "notify" -> {
+            if (ev.optString("kind") == "update") {
+              val progress = if (ev.has("progress") && !ev.isNull("progress")) ev.optInt("progress") else null
+              val c = synchronized(lock) { chats[id] } ?: Chat("running", "", "")
+              // Pops up right away, with a progress bar when there's a percentage.
+              Notifier.tellUpdate(
+                this@WatchService, scheme, id, c.project,
+                ev.optString("title").ifBlank { c.title }, ev.optString("message"), progress,
+              )
+            }
+            null
+          }
+          "question" -> {
+            ask(id, ev.optJSONObject("question"))
+            null
+          }
+          "question_answered" -> {
+            val q = ev.optString("id")
+            if (q.isNotEmpty()) Notifier.clearQuestion(this@WatchService, q)
+            null
+          }
           "approval_resolved" -> {
             // Answered somewhere else (the app, the PC): take the question away.
             val done = ev.optString("tool_call_id")
@@ -348,6 +373,16 @@ class WatchService : Service() {
         .addAction(0, "Allow", decideIntent(id, call, "approve", nid))
       synchronized(lock) { asking[call] = nid }
     }
+  }
+
+  /** Shows a question from the agent, with its quick replies. */
+  private fun ask(id: String, q: JSONObject?) {
+    val qid = q?.optString("id").orEmpty()
+    if (qid.isEmpty()) return
+    val c = synchronized(lock) { chats[id] } ?: Chat("running", "", "")
+    val arr = q!!.optJSONArray("replies")
+    val replies = (0 until (arr?.length() ?: 0)).map { arr!!.optString(it) }.filter { it.isNotBlank() }
+    Notifier.tellQuestion(this, scheme, id, c.project, q.optString("title").ifBlank { c.title }, q.optString("message"), replies, qid)
   }
 
   /** The question and its gist (the command, file or address) for a call. */

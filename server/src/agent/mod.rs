@@ -98,6 +98,25 @@ pub enum Event {
     LoadingModel {
         active: bool,
     },
+    /// The agent sent a notification with its notify tool (an update, or
+    /// the note it will end with).
+    Notify {
+        kind: crate::notify::Kind,
+        title: String,
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        progress: Option<u8>,
+    },
+    /// The agent asked the user something and waits for the answer.
+    Question {
+        question: crate::notify::PendingQuestion,
+    },
+    /// The question was answered (None: nobody answered in time, or the
+    /// task stopped).
+    QuestionAnswered {
+        id: String,
+        answer: Option<String>,
+    },
     /// Messages the user sent while the agent was working that it hasn't
     /// read yet (it reads them after its current step). Sent whenever the
     /// list changes; empty once they are all in the chat.
@@ -148,6 +167,15 @@ pub enum Decision {
     Deny,
 }
 
+struct QuestionSlot {
+    info: crate::notify::PendingQuestion,
+    tx: oneshot::Sender<String>,
+}
+
+/// What the agent said with notify(kind: done), sent when the run ends in
+/// place of Relay's own summary: (title, message).
+type DoneNote = Arc<Mutex<Option<(Option<String>, String)>>>;
+
 struct ApprovalSlot {
     info: PendingApproval,
     tx: oneshot::Sender<(Decision, Option<String>)>,
@@ -191,6 +219,9 @@ struct RunningTask {
     abort: Option<tokio::task::AbortHandle>,
     /// Messages sent to steer the run while it works.
     steer: Arc<Mutex<Steer>>,
+    /// A question from the notify tool waiting for its answer.
+    question: Arc<Mutex<Option<QuestionSlot>>>,
+    done_note: DoneNote,
 }
 
 /// Messages the user sent to a running task. The agent takes them between
@@ -224,6 +255,15 @@ pub enum ApprovalError {
     NothingPending,
     #[error("that tool call is not the one waiting for approval")]
     WrongCall,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum QuestionError {
+    #[error("the answer is empty")]
+    Empty,
+    /// Nothing is waiting: it was answered, timed out or the task ended.
+    #[error("that question isn't waiting for an answer anymore")]
+    NotWaiting,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -345,6 +385,35 @@ impl AgentManager {
             .and_then(|t| lock(&t.approval).as_ref().map(|a| a.info.clone()))
     }
 
+    /// The agent's question waiting for an answer, if any.
+    pub fn pending_question(&self, session_id: &str) -> Option<crate::notify::PendingQuestion> {
+        lock(&self.running)
+            .get(session_id)
+            .and_then(|t| lock(&t.question).as_ref().map(|q| q.info.clone()))
+    }
+
+    /// Answers the agent's question (from a quick reply, a typed answer or
+    /// a notification). The answer becomes the notify tool's result.
+    pub fn answer_question(&self, session_id: &str, question_id: &str, answer: &str) -> Result<(), QuestionError> {
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return Err(QuestionError::Empty);
+        }
+        let slot = {
+            let running = lock(&self.running);
+            let task = running.get(session_id).ok_or(QuestionError::NotWaiting)?;
+            let mut guard = lock(&task.question);
+            if guard.as_ref().is_none_or(|q| q.info.id != question_id) {
+                return Err(QuestionError::NotWaiting);
+            }
+            guard.take()
+        };
+        match slot {
+            Some(slot) => slot.tx.send(answer.to_string()).map_err(|_| QuestionError::NotWaiting),
+            None => Err(QuestionError::NotWaiting),
+        }
+    }
+
     /// Answers a pending approval request.
     pub fn resolve_approval(
         &self,
@@ -388,6 +457,13 @@ impl AgentManager {
         let text = text.trim();
         if text.is_empty() {
             return Err(SteerError::Empty);
+        }
+        // A message sent while the agent waits on a question answers it.
+        if let Some(q) = self.pending_question(session_id)
+            && self.answer_question(session_id, &q.id, text).is_ok()
+        {
+            tracing::info!(session = %session_id, "message answered the agent's question");
+            return Ok(());
         }
         let pending = {
             let running = lock(&self.running);
@@ -652,6 +728,8 @@ impl AgentManager {
                     run_id,
                     abort: None,
                     steer: Arc::default(),
+                    question: Arc::default(),
+                    done_note: Arc::default(),
                 },
             );
         }
@@ -924,7 +1002,10 @@ impl AgentManager {
             tracing::error!("failed to store final status: {e:#}");
         }
         self.requeue_steering(&session).await;
-        lock(&self.running).remove(&session.id);
+        let done_note = lock(&self.running)
+            .remove(&session.id)
+            .and_then(|t| lock(&t.done_note).take())
+            .filter(|_| status == "done");
         self.finished.notify_one();
         let error_text = error.clone();
         if let Some(e) = &error {
@@ -953,10 +1034,16 @@ impl AgentManager {
             .await
             .ok()
             .flatten();
+        let name = task.clone().filter(|n| !n.trim().is_empty()).unwrap_or(title);
+        // The agent's own "done" note says what came of it, in its words.
+        if let Some((custom, message)) = done_note {
+            let name = custom.unwrap_or(name);
+            self.pusher.notify_finished(&project, &session.id, &name, status, Some(message));
+            return;
+        }
         let summary = self
             .notice_summary(&session.id, status, error_text.as_deref(), task.is_some())
             .await;
-        let name = task.filter(|n| !n.trim().is_empty()).unwrap_or(title);
         self.pusher.notify_finished(&project, &session.id, &name, status, summary);
     }
 
@@ -1145,6 +1232,13 @@ impl AgentManager {
             a.extend(mcp_defs);
             system.push_str(MCP_HINT);
             system.push_str(&mcp_hints);
+        }
+        // Notifications work in every chat.
+        if conf.agent.tools.enabled(crate::notify::TOOL_NAME)
+            && let Some(a) = tool_defs.as_array_mut()
+        {
+            a.push(crate::notify::definition());
+            system.push_str(crate::notify::HINT);
         }
         let has_web = tool_defs.as_array().is_some_and(|a| {
             a.iter().any(|d| {
@@ -1524,6 +1618,9 @@ impl AgentManager {
                             ),
                             is_error: true,
                         }
+                    } else if custom.is_none() && mcp_tool.is_none() && call.name == crate::notify::TOOL_NAME {
+                        // Only talks to the user, so it never asks first.
+                        self.notify_call(session, project, call, cancel).await
                     } else if rule_id.is_some() {
                         decision = AuditDecision::Rule;
                         self.run_call(ctx.as_ref(), device.as_ref(), run_call, mcp_tool.as_ref(), cancel, &conf.agent.search_api_key).await
@@ -1617,6 +1714,143 @@ impl AgentManager {
         match mcp {
             Some((server, tool)) => self.mcp.call(server, tool, &call.arguments, cancel).await,
             None => run_tool(ctx, device, &self.knowledge, call, cancel, search_key).await,
+        }
+    }
+
+    /// The notify tool: sends an update, keeps the "done" note for the end
+    /// of the run, or asks a question and waits for its answer.
+    async fn notify_call(
+        &self,
+        session: &Session,
+        project: &Project,
+        call: &db::ToolCall,
+        cancel: &CancellationToken,
+    ) -> tools::ToolOutput {
+        let args = match crate::notify::parse(&call.arguments) {
+            Ok(a) => a,
+            Err(e) => {
+                return tools::ToolOutput {
+                    content: format!("error: {e:#}"),
+                    is_error: true,
+                };
+            }
+        };
+        let (question_slot, done_note) = match lock(&self.running).get(&session.id) {
+            Some(t) => (t.question.clone(), t.done_note.clone()),
+            None => {
+                return tools::ToolOutput {
+                    content: "error: the task is ending".into(),
+                    is_error: true,
+                };
+            }
+        };
+        // The chat's current name (it may have been named since the run began),
+        // or the queued or scheduled task's.
+        let sid = session.id.clone();
+        let name = self
+            .db
+            .call(move |c| {
+                let task = crate::tasks::running_task_name(c, &sid)?.filter(|n| !n.trim().is_empty());
+                Ok(task.or(db::get_session(c, &sid)?.map(|s| s.title)))
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| session.title.clone());
+        let title = args.title.clone().unwrap_or(name);
+        let ok = |s: &str| tools::ToolOutput {
+            content: s.into(),
+            is_error: false,
+        };
+        match args.kind {
+            crate::notify::Kind::Update => {
+                self.emit(
+                    &session.id,
+                    Event::Notify {
+                        kind: args.kind,
+                        title: title.clone(),
+                        message: args.message.clone(),
+                        progress: args.progress,
+                    },
+                );
+                self.pusher.notify_custom(
+                    project,
+                    &session.id,
+                    &title,
+                    "update",
+                    &args.message,
+                    crate::tasks::NoticeExtra {
+                        progress: args.progress,
+                        ..Default::default()
+                    },
+                );
+                ok("Sent.")
+            }
+            crate::notify::Kind::Done => {
+                *lock(&done_note) = Some((args.title.clone(), args.message.clone()));
+                self.emit(
+                    &session.id,
+                    Event::Notify {
+                        kind: args.kind,
+                        title,
+                        message: args.message,
+                        progress: None,
+                    },
+                );
+                ok("Saved. It is sent when this task ends, in place of the usual \"Done\" notification. Finish your reply now.")
+            }
+            crate::notify::Kind::Question => {
+                let minutes = args.wait.as_secs() / 60;
+                let info = crate::notify::PendingQuestion {
+                    id: call.id.clone(),
+                    title: title.clone(),
+                    message: args.message.clone(),
+                    replies: args.replies.clone(),
+                    asked_at: db::now(),
+                    until: (chrono::Utc::now() + chrono::TimeDelta::from_std(args.wait).unwrap_or_default())
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                };
+                let (tx, rx) = oneshot::channel();
+                *lock(&question_slot) = Some(QuestionSlot { info: info.clone(), tx });
+                self.emit(&session.id, Event::Question { question: info });
+                self.pusher.notify_custom(
+                    project,
+                    &session.id,
+                    &title,
+                    "question",
+                    &args.message,
+                    crate::tasks::NoticeExtra {
+                        replies: args.replies.clone(),
+                        question_id: Some(call.id.clone()),
+                        ..Default::default()
+                    },
+                );
+                let answer = tokio::select! {
+                    a = rx => a.ok(),
+                    _ = tokio::time::sleep(args.wait) => None,
+                    _ = cancel.cancelled() => None,
+                };
+                lock(&question_slot).take();
+                let (qid, saved) = (call.id.clone(), answer.clone().unwrap_or_default());
+                if let Err(e) = self.db.call(move |c| crate::tasks::answer_notice(c, &qid, &saved)).await {
+                    tracing::warn!("could not record the answer: {e:#}");
+                }
+                self.emit(
+                    &session.id,
+                    Event::QuestionAnswered {
+                        id: call.id.clone(),
+                        answer: answer.clone(),
+                    },
+                );
+                match answer {
+                    Some(a) => ok(&crate::notify::answered(&a)),
+                    None if cancel.is_cancelled() => tools::ToolOutput {
+                        content: "cancelled by user before an answer came".into(),
+                        is_error: true,
+                    },
+                    None => ok(&crate::notify::unanswered(minutes)),
+                }
+            }
         }
     }
 

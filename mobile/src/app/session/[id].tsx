@@ -26,6 +26,7 @@ import {
   UserBubble,
 } from '../../components/ChatItems';
 import { ApprovalCard } from '../../components/ApprovalCard';
+import { ProgressStrip, QuestionCard } from '../../components/QuestionCard';
 import { attachInvertedWheel } from '../../lib/invertedWheel';
 import { VoiceMode } from '../../components/VoiceMode';
 import { LocationChip, locationLabel, useHere } from '../../components/Location';
@@ -303,6 +304,18 @@ export default function ChatScreen() {
     }
   };
 
+  const answerQuestion = async (answer: string) => {
+    const q = stream.question;
+    if (!q) return;
+    try {
+      await client.answerQuestion(id, q.id, answer);
+      stream.setQuestion(null);
+    } catch (e) {
+      setSendError(describeError(e));
+      if (e instanceof ApiError && e.status === 409) stream.setQuestion(null);
+    }
+  };
+
   const stop = async () => {
     setStopping(true);
     try {
@@ -568,6 +581,12 @@ export default function ChatScreen() {
               onDecide={decide}
             />
           ) : null}
+          {stream.question && !stream.approval ? (
+            <QuestionCard key={stream.question.id} question={stream.question} onAnswer={answerQuestion} />
+          ) : null}
+          {running && stream.progress && !stream.question && !stream.approval ? (
+            <ProgressStrip {...stream.progress} />
+          ) : null}
 
           {running && stream.steering.length ? (
             <View style={[styles.pending, page]}>
@@ -610,7 +629,9 @@ export default function ChatScreen() {
               placeholder={
                 stream.approval
                   ? 'Waiting for your answer…'
-                  : running
+                  : stream.question
+                    ? 'Type your answer…'
+                    : running
                     ? plain
                       ? 'Add something while it writes…'
                       : 'Tell the agent something while it works…'

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 
 import { describeError, type RelayClient } from './api';
-import type { Draft, Message, PendingApproval, ServerEvent, SessionStatus } from './types';
+import type { Draft, Message, PendingApproval, PendingQuestion, ServerEvent, SessionStatus } from './types';
 
 export type LinkState = 'connecting' | 'live' | 'offline';
 
@@ -41,6 +41,10 @@ export function useSessionStream(client: RelayClient | null, sessionId: string) 
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [initialLoaded, setInitialLoaded] = useState(false);
   const [approval, setApproval] = useState<PendingApproval | null>(null);
+  /** The agent's question waiting for an answer (notify tool). */
+  const [question, setQuestion] = useState<PendingQuestion | null>(null);
+  /** The agent's latest progress update in this run. */
+  const [progress, setProgress] = useState<{ title: string; message: string; progress?: number } | null>(null);
   const [title, setTitle] = useState<string | null>(null);
   const [compacting, setCompacting] = useState(false);
   const [loadingModel, setLoadingModel] = useState(false);
@@ -118,6 +122,8 @@ export function useSessionStream(client: RelayClient | null, sessionId: string) 
           dropArgs();
           setDraft(ev.running && ev.draft ? ev.draft : null);
           setApproval(ev.running ? (ev.pending_approval ?? null) : null);
+          setQuestion(ev.running ? (ev.pending_question ?? null) : null);
+          if (!ev.running) setProgress(null);
           setSteering(ev.running ? (ev.steering ?? []) : []);
           if (ev.last_message_id !== null && ev.last_message_id !== lastId()) {
             catchUp().catch((e) => setLinkError(describeError(e)));
@@ -133,6 +139,8 @@ export function useSessionStream(client: RelayClient | null, sessionId: string) 
             dropArgs();
             setDraft(null);
             setApproval(null);
+            setQuestion(null);
+            setProgress(null);
             // Unread ones move to the task queue, shown as waiting messages.
             setSteering([]);
           }
@@ -172,6 +180,15 @@ export function useSessionStream(client: RelayClient | null, sessionId: string) 
           break;
         case 'approval_resolved':
           setApproval((a) => (a && a.tool_call_id === ev.tool_call_id ? null : a));
+          break;
+        case 'notify':
+          if (ev.kind === 'update') setProgress({ title: ev.title, message: ev.message, progress: ev.progress });
+          break;
+        case 'question':
+          setQuestion(ev.question);
+          break;
+        case 'question_answered':
+          setQuestion((q) => (q && q.id === ev.id ? null : q));
           break;
         case 'title':
           setTitle(ev.title);
@@ -333,6 +350,9 @@ export function useSessionStream(client: RelayClient | null, sessionId: string) 
     initialLoaded,
     approval,
     setApproval,
+    question,
+    setQuestion,
+    progress,
     title,
     compacting,
     loadingModel,

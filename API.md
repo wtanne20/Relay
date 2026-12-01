@@ -23,7 +23,7 @@ Timestamps are RFC 3339 UTC strings. Ids are UUIDs, except message ids, which ar
 - [MCP servers](#mcp-servers): `GET/POST /mcp/servers`, `GET/PUT/DELETE /mcp/servers/{name}`, `POST /mcp/servers/{name}/restart`, `POST /mcp/test`, `POST /mcp/import`
 - [Projects](#projects): `GET/POST /projects`, `GET/PATCH/DELETE /projects/{id}`
 - [Sessions](#sessions): `GET/POST /projects/{id}/sessions`, `GET/PATCH/DELETE /sessions/{id}`
-- [Messages and tasks](#messages-and-tasks): `GET /sessions/{id}/messages`, `POST /sessions/{id}/prompt`, `POST /sessions/{id}/stop`, `POST /sessions/{id}/steer`, `POST /sessions/{id}/approval`
+- [Messages and tasks](#messages-and-tasks): `GET /sessions/{id}/messages`, `POST /sessions/{id}/prompt`, `POST /sessions/{id}/stop`, `POST /sessions/{id}/steer`, `POST /sessions/{id}/approval`, `POST /sessions/{id}/answer`
 - [Always-allow rules and activity](#always-allow-rules-and-activity): `GET/POST /approval-rules`, `DELETE /approval-rules/{id}`, `GET/DELETE /activity`
 - [Background tasks](#background-tasks): `GET/POST /queue`, `DELETE /queue/{id}`, `POST /queue/{id}/first`, `POST /queue/clear`, `GET/POST /schedules`, `GET/PATCH/DELETE /schedules/{id}`, `POST /schedules/{id}/run`, `GET /notices`
 - [Linked computers](#linked-computers): `GET /hello`, `POST /devices/pair-code`, `POST /devices/claim`, `GET /devices/link`, `GET/PATCH/DELETE /devices/{id}`, `GET /devices/{id}/browse`
@@ -707,6 +707,18 @@ nothing is waiting or the id doesn't match.
 again. The rule is the request's `suggested_rule` unless the body carries its own `rule`. The saved rule comes
 back as `"rule"`.
 
+### `POST /sessions/{id}/answer`
+
+Answers a question the agent asked with its `notify` tool (see `question` below): a quick reply or typed text.
+
+```json
+{ "question_id": "call_7", "answer": "Keep both" }
+```
+
+The answer becomes the tool's result (`The user answered: Keep both`). Returns `{"ok": true, "late": false}`. If the
+agent stopped waiting but the chat still runs, the answer goes in as a steering message instead (`"late": true`);
+otherwise `409`. A message sent with `POST /sessions/{id}/steer` while a question waits also answers it.
+
 ## Always-allow rules and activity
 
 A rule skips the question for tool calls it covers. Rules never run a tool that is turned off, and only matter
@@ -864,6 +876,11 @@ lines on what happened, at most 110 characters, sized for a collapsed notificati
 writes it from the last reply, for a chat it is the reply's first lines, for a failure the error. Notifications show it
 as **"Morning summary · Done"** over the summary. Expo push never carries the summary, since it passes through Expo's
 servers.
+
+The agent's own notifications (the `notify` tool, on by default under `agent.tools.notify`) are notices too:
+`status` `update` with an optional `progress` (0 to 100), and `question` with `replies` (up to three), `question_id`
+and, once settled, `answer` (`""` when nobody answered in time). Its `done` note replaces the usual summary and title of
+the run's `done` notice.
 
 `GET /notices?session={id}` gives only the newest notice about one chat: `{"session_id": "…", "notices": [ … ]}`
 (empty when there is none). The watcher uses it to wait for a finished chat's summary before it notifies.
@@ -1161,6 +1178,14 @@ The agent is waiting for permission to run a tool call. Answer with `POST /sessi
 ```json
 { "type": "approval_resolved", "tool_call_id": "call_3", "approved": true }
 ```
+
+#### `notify`, `question`, `question_answered`
+
+The agent's `notify` tool. An update (or the `done` note it ends with):
+`{ "type": "notify", "kind": "update", "title": "Photo backup", "message": "Copied 1,240 of 3,100 photos.", "progress": 40 }`.
+A question it waits on (also in `hello` as `pending_question` while it waits):
+`{ "type": "question", "question": { "id": "call_7", "title": "…", "message": "…", "replies": ["Keep both", "Skip"], "asked_at": "…", "until": "…" } }`.
+Then `{ "type": "question_answered", "id": "call_7", "answer": "Skip" }` (`answer` is `null` when it timed out or stopped).
 
 ### Typical sequence
 

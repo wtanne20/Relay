@@ -109,6 +109,15 @@ pub fn ensure_schema(c: &Connection) -> Result<()> {
     if !has_summary {
         c.execute_batch("ALTER TABLE notices ADD COLUMN summary TEXT")?;
     }
+    // The agent's own notifications (the notify tool).
+    for (col, ty) in [("progress", "INTEGER"), ("replies", "TEXT"), ("question_id", "TEXT"), ("answer", "TEXT")] {
+        let has = c
+            .prepare(&format!("SELECT 1 FROM pragma_table_info('notices') WHERE name = '{col}'"))?
+            .exists([])?;
+        if !has {
+            c.execute_batch(&format!("ALTER TABLE notices ADD COLUMN {col} {ty}"))?;
+        }
+    }
     Ok(())
 }
 
@@ -466,11 +475,12 @@ pub fn clear_finished(c: &Connection) -> Result<usize> {
 
 // ---------- notices ----------
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Notice {
     pub id: i64,
     pub at: String,
-    /// done, error, stopped or approval.
+    /// done, error, stopped or approval; update or question from the
+    /// agent's notify tool.
     pub status: String,
     pub project_id: String,
     pub project_name: String,
@@ -479,6 +489,27 @@ pub struct Notice {
     pub title: String,
     /// One or two lines on what happened, for the notification's body.
     pub summary: Option<String>,
+    /// An update's percent done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+    /// A question's quick replies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<String>,
+    /// A question's id, to answer it with (`POST /sessions/{id}/answer`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_id: Option<String>,
+    /// A question's answer, once it has one (or "" when it went
+    /// unanswered), so phones that check in late don't ask it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+}
+
+/// The extras of a notice from the agent's notify tool.
+#[derive(Debug, Clone, Default)]
+pub struct NoticeExtra {
+    pub progress: Option<u8>,
+    pub replies: Vec<String>,
+    pub question_id: Option<String>,
 }
 
 pub fn add_notice(
@@ -490,9 +521,37 @@ pub fn add_notice(
     title: &str,
     summary: Option<&str>,
 ) -> Result<()> {
+    add_notice_with(c, status, project_id, project_name, session_id, title, summary, &NoticeExtra::default())
+}
+
+/// [`add_notice`] with an update's progress or a question's replies.
+#[allow(clippy::too_many_arguments)]
+pub fn add_notice_with(
+    c: &Connection,
+    status: &str,
+    project_id: &str,
+    project_name: &str,
+    session_id: &str,
+    title: &str,
+    summary: Option<&str>,
+    extra: &NoticeExtra,
+) -> Result<()> {
+    let replies = (!extra.replies.is_empty())
+        .then(|| serde_json::to_string(&extra.replies).unwrap_or_default());
     c.execute(
-        "INSERT INTO notices (at, status, project_id, project_name, session_id, title, summary) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![db::now(), status, project_id, project_name, session_id, title, summary],
+        "INSERT INTO notices (at, status, project_id, project_name, session_id, title, summary, progress, replies, question_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            db::now(),
+            status,
+            project_id,
+            project_name,
+            session_id,
+            title,
+            summary,
+            extra.progress,
+            replies,
+            extra.question_id
+        ],
     )?;
     c.execute(
         "DELETE FROM notices WHERE id <= (SELECT MAX(id) FROM notices) - ?1",
@@ -501,8 +560,16 @@ pub fn add_notice(
     Ok(())
 }
 
-const NOTICE_SELECT: &str =
-    "SELECT id, at, status, project_id, project_name, session_id, title, summary FROM notices";
+/// Records a question's answer ("" when nobody answered in time).
+pub fn answer_notice(c: &Connection, question_id: &str, answer: &str) -> Result<()> {
+    c.execute(
+        "UPDATE notices SET answer = ?2 WHERE question_id = ?1 AND answer IS NULL",
+        params![question_id, answer],
+    )?;
+    Ok(())
+}
+
+const NOTICE_SELECT: &str = "SELECT id, at, status, project_id, project_name, session_id, title, summary, progress, replies, question_id, answer FROM notices";
 
 fn notice_row(r: &Row) -> rusqlite::Result<Notice> {
     Ok(Notice {
@@ -514,6 +581,13 @@ fn notice_row(r: &Row) -> rusqlite::Result<Notice> {
         session_id: r.get(5)?,
         title: r.get(6)?,
         summary: r.get(7)?,
+        progress: r.get(8)?,
+        replies: r
+            .get::<_, Option<String>>(9)?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default(),
+        question_id: r.get(10)?,
+        answer: r.get(11)?,
     })
 }
 

@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.RemoteInput
 
 /**
  * Shows "done / failed / needs approval" notifications for both the live
@@ -22,6 +23,8 @@ import androidx.core.app.NotificationCompat
  */
 object Notifier {
   const val CHANNEL_EVENTS = "tasks"
+  /** The agent's progress updates: they pop up like the rest. */
+  const val CHANNEL_PROGRESS = "agent_updates"
   const val PREFS = "relay_watch"
   /** A notice the watcher already showed within this window isn't repeated. */
   private const val TOLD_WINDOW_MS = 6L * 60 * 60 * 1000
@@ -35,6 +38,145 @@ object Notifier {
       m.createNotificationChannel(
         NotificationChannel(CHANNEL_EVENTS, "Task updates", NotificationManager.IMPORTANCE_HIGH),
       )
+    }
+    if (m.getNotificationChannel(CHANNEL_PROGRESS) == null) {
+      m.createNotificationChannel(
+        NotificationChannel(CHANNEL_PROGRESS, "Agent updates", NotificationManager.IMPORTANCE_HIGH).apply {
+          description = "How a long task is going, when the agent says"
+        },
+      )
+    }
+  }
+
+  /** Where answers to the agent's questions go (the PC Relay runs on). */
+  fun saveServer(ctx: Context, url: String, token: String) {
+    prefs(ctx).edit().putString(KEY_ANSWER_URL, url.trimEnd('/')).putString(KEY_ANSWER_TOKEN, token).apply()
+  }
+
+  fun server(ctx: Context): Pair<String, String>? {
+    val p = prefs(ctx)
+    val url = p.getString(KEY_ANSWER_URL, null) ?: return null
+    val token = p.getString(KEY_ANSWER_TOKEN, null) ?: return null
+    return url to token
+  }
+
+  private const val KEY_ANSWER_URL = "answer_url"
+  private const val KEY_ANSWER_TOKEN = "answer_token"
+
+  fun updateId(sessionId: String) = "$sessionId:update".hashCode()
+  fun questionId(questionId: String) = "question:$questionId".hashCode()
+
+  /** Opens the chat in Relay. */
+  private fun openChat(ctx: Context, scheme: String, sessionId: String): PendingIntent {
+    val open = Intent(Intent.ACTION_VIEW, Uri.parse("$scheme://session/${Uri.encode(sessionId)}"))
+      .setPackage(ctx.packageName)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    return PendingIntent.getActivity(ctx, sessionId.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+  }
+
+  /**
+   * An update the agent sent while it works ("Copied 40 of 100 files"),
+   * with a progress bar when it gave a percentage. Each one pops up; a
+   * chat's updates replace each other instead of piling up.
+   */
+  fun tellUpdate(ctx: Context, scheme: String, sessionId: String, project: String, title: String, message: String, progress: Int?) {
+    remember(ctx, sessionId, "update")
+    if (WatchService.viewing == sessionId) return
+    ensureChannel(ctx)
+    val heading = if (progress != null) "${title.ifBlank { "A chat" }} · $progress%" else heading(title, "update")
+    val b = NotificationCompat.Builder(ctx, CHANNEL_PROGRESS)
+      .setSmallIcon(icon(ctx))
+      .setContentTitle(heading)
+      .setContentText(message)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+      .setSubText(project.ifBlank { null })
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setPublicVersion(
+        NotificationCompat.Builder(ctx, CHANNEL_PROGRESS)
+          .setSmallIcon(icon(ctx))
+          .setContentTitle(heading)
+          .setSubText(project.ifBlank { null })
+          .build(),
+      )
+      .setAutoCancel(true)
+      .setContentIntent(openChat(ctx, scheme, sessionId))
+    if (progress != null) b.setProgress(100, progress.coerceIn(0, 100), false)
+    notify(ctx, updateId(sessionId), b)
+  }
+
+  /**
+   * A question from the agent, with its quick replies as buttons and a
+   * Reply box (when there's room for it) that answer it right there. The
+   * lock screen shows only that there is a question.
+   */
+  fun tellQuestion(
+    ctx: Context,
+    scheme: String,
+    sessionId: String,
+    project: String,
+    title: String,
+    message: String,
+    replies: List<String>,
+    questionId: String,
+  ) {
+    if (recentlyTold(ctx, questionId, "question")) return
+    remember(ctx, questionId, "question")
+    remember(ctx, sessionId, "question")
+    if (WatchService.viewing == sessionId) return
+    ensureChannel(ctx)
+    val heading = heading(title, "question")
+    val nid = questionId(questionId)
+    val b = NotificationCompat.Builder(ctx, CHANNEL_EVENTS)
+      .setSmallIcon(icon(ctx))
+      .setContentTitle(heading)
+      .setContentText(message)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+      .setSubText(project.ifBlank { null })
+      .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setPublicVersion(
+        NotificationCompat.Builder(ctx, CHANNEL_EVENTS)
+          .setSmallIcon(icon(ctx))
+          .setContentTitle(heading)
+          .setSubText(project.ifBlank { null })
+          .build(),
+      )
+      .setAutoCancel(true)
+      .setContentIntent(openChat(ctx, scheme, sessionId))
+    replies.take(3).forEachIndexed { i, r ->
+      b.addAction(0, r, AnswerReceiver.intent(ctx, sessionId, questionId, r, nid, i))
+    }
+    // Android shows three buttons; a typed answer takes the last one.
+    if (replies.size < 3) {
+      val input = RemoteInput.Builder(AnswerReceiver.EXTRA_TYPED).setLabel("Your answer").build()
+      b.addAction(
+        NotificationCompat.Action.Builder(0, "Reply", AnswerReceiver.intent(ctx, sessionId, questionId, null, nid, 9))
+          .addRemoteInput(input)
+          .setAllowGeneratedReplies(false)
+          .build(),
+      )
+    }
+    notify(ctx, nid, b)
+  }
+
+  /** Takes a question away once it's answered (anywhere) or no longer waits. */
+  fun clearQuestion(ctx: Context, questionId: String) {
+    remember(ctx, questionId, "question")
+    cancel(ctx, questionId(questionId))
+  }
+
+  fun cancel(ctx: Context, nid: Int) {
+    (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(nid)
+  }
+
+  private fun notify(ctx: Context, nid: Int, b: NotificationCompat.Builder) {
+    val m = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    try {
+      m.notify(nid, b.build())
+    } catch (e: SecurityException) {
+      // Notifications are turned off for Relay.
     }
   }
 
@@ -73,6 +215,8 @@ object Notifier {
     decorate: ((NotificationCompat.Builder, Int) -> Unit)? = null,
   ) {
     remember(ctx, sessionId, status)
+    // The task ended: its progress notification has had its say.
+    if (status == "done" || status == "error" || status == "stopped") cancel(ctx, updateId(sessionId))
     if (WatchService.viewing == sessionId) return
     ensureChannel(ctx)
     val heading = heading(title, status)
@@ -116,6 +260,8 @@ object Notifier {
       "error" -> "Failed"
       "stopped" -> "Stopped"
       "approval" -> "Needs approval"
+      "update" -> "Update"
+      "question" -> "Question"
       else -> status
     }
     return "${name.ifBlank { "A chat" }} · $label"
