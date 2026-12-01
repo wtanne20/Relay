@@ -176,6 +176,8 @@ pub struct ImageProject {
     pub created_at: String,
     pub updated_at: String,
     pub chat_count: i64,
+    /// Chats drawing a picture right now.
+    pub running: i64,
     /// The newest picture, for the project's thumbnail.
     pub cover: Option<String>,
 }
@@ -184,7 +186,9 @@ const PROJECT_SELECT: &str =
     "SELECT p.id, p.name, p.style, p.negative, p.model_id, p.created_at, p.updated_at,
         (SELECT COUNT(*) FROM image_chats c WHERE c.project_id = p.id),
         (SELECT t.images FROM image_turns t JOIN image_chats c ON c.id = t.chat_id
-          WHERE c.project_id = p.id AND t.status = 'done' ORDER BY t.created_at DESC LIMIT 1)
+          WHERE c.project_id = p.id AND t.status = 'done' ORDER BY t.created_at DESC LIMIT 1),
+        (SELECT COUNT(DISTINCT c.id) FROM image_chats c JOIN image_turns t ON t.chat_id = c.id
+          WHERE c.project_id = p.id AND t.status IN ('queued', 'running'))
      FROM image_projects p";
 
 fn project_row(r: &Row) -> rusqlite::Result<ImageProject> {
@@ -198,6 +202,7 @@ fn project_row(r: &Row) -> rusqlite::Result<ImageProject> {
         created_at: r.get(5)?,
         updated_at: r.get(6)?,
         chat_count: r.get(7)?,
+        running: r.get(9)?,
         cover: images.and_then(|s| first_image(&s)),
     })
 }

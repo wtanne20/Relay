@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LocationChip } from '../../components/Location';
 import { ModelChip, ModelSheet, modelLabel } from '../../components/ModelPicker';
 import { Sheet } from '../../components/Sheet';
+import { Spinner } from '../../components/Spinner';
 import { m3, radius, space, type } from '../../components/theme';
 import { Banner, Button, EmptyState, Fab, Field, IconButton, Icon, StatusBadge } from '../../components/ui';
 import { emit } from '../../lib/events';
@@ -15,7 +16,7 @@ import { usePageStyle } from '../../lib/layout';
 import { useClient } from '../../lib/connection';
 import { relativeTime } from '../../lib/format';
 import { autoRow, useRouting } from '../../lib/routing';
-import { CHATS_ID, type Project, type Session } from '../../lib/types';
+import { CHATS_ID, runningTaskNames, workingLabel, type Project, type Session } from '../../lib/types';
 
 const POLL_MS = 5000;
 
@@ -47,13 +48,22 @@ export default function SessionsScreen() {
       .catch(() => undefined);
   }, [client, id, plain]);
   const [, setTick] = useState(0);
+  /** Running task names by chat, so a busy chat says which task it is. */
+  const [taskNames, setTaskNames] = useState<Record<string, string>>({});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(async () => {
     if (!client || !id) return;
     try {
-      setSessions(await client.sessions(id));
+      const list = await client.sessions(id);
+      setSessions(list);
       setError(null);
+      if (list.some((s) => s.status === 'running')) {
+        client
+          .queue()
+          .then((q) => setTaskNames(runningTaskNames(q)))
+          .catch(() => undefined);
+      }
     } catch (e) {
       setError(describeError(e));
     }
@@ -196,7 +206,7 @@ export default function SessionsScreen() {
           const last = index === (sessions?.length ?? 0) - 1;
           const working = item.status === 'running';
           const sub = working
-            ? 'Working…'
+            ? workingLabel(taskNames[item.id])
             : item.status === 'error' && item.error
               ? item.error
               : relativeTime(item.updated_at);
@@ -219,6 +229,7 @@ export default function SessionsScreen() {
                       {sub}
                     </Text>
                   </View>
+                  {working ? <Spinner size={18} /> : null}
                   {item.status !== 'idle' && !working ? <StatusBadge status={item.status} /> : null}
                 </Pressable>
                 <IconButton

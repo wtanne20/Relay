@@ -20,6 +20,7 @@ import { alert } from '../components/Dialogs';
 import { useAttachments } from '../components/Attachments';
 import { Composer } from '../components/Composer';
 import { ModelSheet, modelLabel } from '../components/ModelPicker';
+import { Spinner } from '../components/Spinner';
 import { UpdateCard } from '../components/UpdateCard';
 import { m3, radius, space, type } from '../components/theme';
 import { BrainBanner, LocationChip } from '../components/Location';
@@ -32,7 +33,7 @@ import { useWide } from '../lib/layout';
 import { autoRow, useRouting } from '../lib/routing';
 import { loadLastTarget, saveLastTarget } from '../lib/storage';
 import { imagesApi, type ImageProject } from '../lib/images';
-import { CHATS_ID, type Project, type Session } from '../lib/types';
+import { CHATS_ID, runningTaskNames, workingLabel, type Project, type Session } from '../lib/types';
 
 const CHATS_SHOWN = 12;
 
@@ -80,6 +81,8 @@ export default function Home() {
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   /** Queued and running background tasks (the badge on Tasks). */
   const [taskCount, setTaskCount] = useState(0);
+  /** Running task names by chat, so a busy chat says which task it is. */
+  const [taskNames, setTaskNames] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     if (!client) return;
@@ -94,8 +97,14 @@ export default function Home() {
       setChats(cs);
       client
         .queue()
-        .then((q) => setTaskCount(q.queued + q.running))
-        .catch(() => setTaskCount(0));
+        .then((q) => {
+          setTaskCount(q.queued + q.running);
+          setTaskNames(runningTaskNames(q));
+        })
+        .catch(() => {
+          setTaskCount(0);
+          setTaskNames({});
+        });
       setLoaded(m?.default_model || m?.model_path || null);
       imagesApi(client)
         .projects()
@@ -134,8 +143,13 @@ export default function Home() {
       b();
     };
   }, [load]);
-  // While a chat is working, check back so its "Working…" line clears.
-  const anyWorking = !!chats?.some((c) => c.status === 'running');
+  // While anything is working, check back so its spinner clears (and new
+  // work, like a scheduled task starting, shows up).
+  const anyWorking =
+    !!chats?.some((c) => c.status === 'running') ||
+    !!projects?.some((p) => (p.running ?? 0) > 0) ||
+    imageProjects.some((p) => (p.running ?? 0) > 0) ||
+    taskCount > 0;
   useFocusEffect(
     useCallback(() => {
       if (!anyWorking) return;
@@ -564,7 +578,7 @@ export default function Home() {
                       </Text>
                       {s.status === 'running' ? (
                         <Text style={[type.bodySmall, styles.working]} numberOfLines={1}>
-                          Working…
+                          {workingLabel(taskNames[s.id])}
                         </Text>
                       ) : (
                         <Text style={type.bodySmall} numberOfLines={1}>
@@ -572,6 +586,7 @@ export default function Home() {
                         </Text>
                       )}
                     </View>
+                    {s.status === 'running' ? <Spinner size={18} label={workingLabel(taskNames[s.id])} /> : null}
                     {s.status === 'error' ? <StatusBadge status={s.status} /> : null}
                   </Pressable>
                 </View>
@@ -642,8 +657,14 @@ export default function Home() {
                         <Text style={type.bodyLarge} numberOfLines={1}>
                           {p.name}
                         </Text>
+                        {p.running ? (
+                          <Text style={[type.bodySmall, styles.working]} numberOfLines={1}>
+                            {p.running === 1 ? '1 chat working' : `${p.running} chats working`}
+                          </Text>
+                        ) : null}
                         <LocationChip location={p.location} compact />
                       </View>
+                      {p.running ? <Spinner size={18} /> : null}
                     </Pressable>
                     {selecting ? null : (
                       <IconButton icon="dots-vertical" label={`Remove ${p.name}`} onPress={() => confirmDelete(p)} />
@@ -687,10 +708,17 @@ export default function Home() {
                       <Text style={type.bodyLarge} numberOfLines={1}>
                         {p.name}
                       </Text>
-                      <Text style={type.bodySmall} numberOfLines={1}>
-                        {p.chat_count === 1 ? '1 image chat' : `${p.chat_count} image chats`} · {relativeTime(p.updated_at)}
-                      </Text>
+                      {p.running ? (
+                        <Text style={[type.bodySmall, styles.working]} numberOfLines={1}>
+                          {p.running === 1 ? 'Drawing…' : `${p.running} chats drawing`}
+                        </Text>
+                      ) : (
+                        <Text style={type.bodySmall} numberOfLines={1}>
+                          {p.chat_count === 1 ? '1 image chat' : `${p.chat_count} image chats`} · {relativeTime(p.updated_at)}
+                        </Text>
+                      )}
                     </View>
+                    {p.running ? <Spinner size={18} /> : null}
                   </Pressable>
                 </View>
               ))}
