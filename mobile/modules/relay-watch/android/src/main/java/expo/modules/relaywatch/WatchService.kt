@@ -50,6 +50,9 @@ class WatchService : Service() {
     const val EXTRA_CALL = "call"
     const val EXTRA_DECISION = "decision"
     private const val CHANNEL_WORKING = "relay_working"
+    /** While a task runs: shows in the status bar, without a sound. */
+    const val CHANNEL_RUNNING = "relay_running"
+    const val KEY_START_ERROR = "watch_start_error"
     private const val ONGOING_ID = 7301
     private const val POLL_MS = 4000L
     /** How often an always-on watcher checks while nothing runs, or can't reach the PC. */
@@ -62,6 +65,20 @@ class WatchService : Service() {
 
     @Volatile
     var viewing: String? = null
+
+    /** For Settings' notification check: whether the watcher runs and when it last reached the PC. */
+    @Volatile
+    var active = false
+    @Volatile
+    var lastCheckAt = 0L
+    @Volatile
+    var lastReachedAt = 0L
+
+    /** Remembers why the watcher couldn't start (null clears it), for Settings to show. */
+    fun recordStartError(ctx: android.content.Context, e: Throwable?) {
+      val msg = e?.let { "${it.javaClass.simpleName}: ${it.message ?: ""}".trim().trimEnd(':') }
+      Notifier.prefs(ctx).edit().putString(KEY_START_ERROR, msg).apply()
+    }
   }
 
   /** [updated] is the PC's last change to the chat, as Relay writes times. */
@@ -90,6 +107,8 @@ class WatchService : Service() {
   private var idlePolls = 0
   private var always = false
   private var lastReached = System.currentTimeMillis()
+  /** When the current run of working chats began (0 while none works), for the timer. */
+  private var workingSince = 0L
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -105,7 +124,12 @@ class WatchService : Service() {
     val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else 0
     try {
       ServiceCompat.startForeground(this, ONGOING_ID, ongoing("Watching your chats"), type)
+      active = true
+      recordStartError(this, null)
     } catch (e: Exception) {
+      // Android refused (for example, started from the background, or Relay
+      // is set to "Restricted" battery use). Settings shows why.
+      recordStartError(this, e)
       stopSelf()
       return START_NOT_STICKY
     }
@@ -152,6 +176,7 @@ class WatchService : Service() {
   }
 
   override fun onDestroy() {
+    active = false
     handler?.removeCallbacksAndMessages(null)
     thread?.quitSafely()
     synchronized(lock) {
@@ -186,6 +211,8 @@ class WatchService : Service() {
     val now = System.currentTimeMillis()
     var running: List<Chat> = emptyList()
     var finishing = 0
+    lastCheckAt = now
+    if (reached) lastReachedAt = now
     synchronized(lock) {
       if (reached) lastReached = now
       running = chats.values.filter { it.status == "running" }
@@ -204,7 +231,13 @@ class WatchService : Service() {
       running.size == 1 -> "Working: ${running[0].title.ifBlank { "a chat" }}"
       else -> "${running.size} chats working"
     }
-    manager().notify(ONGOING_ID, ongoing(text))
+    val working = running.isNotEmpty() || finishing > 0
+    if (!working) workingSince = 0L else if (workingSince == 0L) workingSince = now
+    try {
+      manager().notify(ONGOING_ID, ongoing(text, if (working) workingSince else 0L))
+    } catch (e: Exception) {
+      // Notifications are turned off for Relay; keep watching anyway.
+    }
     val next = when {
       always && !reached -> AWAY_MS
       always && idle -> IDLE_MS
@@ -483,19 +516,35 @@ class WatchService : Service() {
     if (baseUrl.isEmpty()) stopSelf()
   }
 
-  private fun ongoing(text: String): Notification {
+  /**
+   * The watcher's own notification, which Android requires while it runs.
+   * Idle ("Ready"), it sits quietly at the bottom of the shade. While a task
+   * works ([since] > 0) it moves to a channel that shows in the status bar,
+   * with a running timer and a busy bar, still without a sound.
+   */
+  private fun ongoing(text: String, since: Long = 0L): Notification {
     val launch = packageManager.getLaunchIntentForPackage(packageName)
     val pi = launch?.let { PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
-    return NotificationCompat.Builder(this, CHANNEL_WORKING)
+    val working = since > 0L
+    val b = NotificationCompat.Builder(this, if (working) CHANNEL_RUNNING else CHANNEL_WORKING)
       .setSmallIcon(icon())
-      .setContentTitle("Relay")
+      .setContentTitle(if (working) "Relay is working" else "Relay")
       .setContentText(text)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setSilent(true)
-      .setPriority(NotificationCompat.PRIORITY_LOW)
+      .setPriority(if (working) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_LOW)
+      // Show right away instead of after Android's usual 10-second delay.
+      .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
       .setContentIntent(pi)
-      .build()
+    if (working) {
+      b.setCategory(NotificationCompat.CATEGORY_PROGRESS)
+        .setProgress(0, 0, true)
+        .setWhen(since)
+        .setShowWhen(true)
+        .setUsesChronometer(true)
+    }
+    return b.build()
   }
 
   private fun icon(): Int {
@@ -512,6 +561,16 @@ class WatchService : Service() {
       m.createNotificationChannel(
         NotificationChannel(CHANNEL_WORKING, "Chats working", NotificationManager.IMPORTANCE_LOW).apply {
           description = "Shown while Relay watches a chat that is working"
+          setShowBadge(false)
+        },
+      )
+    }
+    if (m.getNotificationChannel(CHANNEL_RUNNING) == null) {
+      m.createNotificationChannel(
+        NotificationChannel(CHANNEL_RUNNING, "Tasks running", NotificationManager.IMPORTANCE_DEFAULT).apply {
+          description = "Shown in the status bar while a task works, with how long it has been going"
+          setSound(null, null)
+          enableVibration(false)
           setShowBadge(false)
         },
       )

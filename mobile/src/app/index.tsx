@@ -22,6 +22,7 @@ import { Composer } from '../components/Composer';
 import { ModelSheet, modelLabel } from '../components/ModelPicker';
 import { Spinner } from '../components/Spinner';
 import { UpdateCard } from '../components/UpdateCard';
+import { NotificationsOffBanner } from '../components/NotificationCheck';
 import { m3, radius, space, type } from '../components/theme';
 import { BrainBanner, LocationChip } from '../components/Location';
 import { Avatar, Banner, Button, Icon, IconButton, Logo, StatusBadge } from '../components/ui';
@@ -533,6 +534,7 @@ export default function Home() {
 
           {error ? <Banner message={error} actionLabel="Retry" onAction={load} /> : null}
           <UpdateCard client={client} onlyWhenAvailable />
+          <NotificationsOffBanner />
           {pics.error ? <Banner kind="warning" message={pics.error} actionLabel="Dismiss" onAction={() => pics.setError(null)} /> : null}
 
           <View style={styles.sectionRow}>

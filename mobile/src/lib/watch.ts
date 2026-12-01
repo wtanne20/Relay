@@ -22,6 +22,22 @@ type RelayWatch = {
   /** Missing on builds from before background tasks. */
   startChecking?(url: string, token: string, scheme: string): boolean;
   stopChecking?(): void;
+  /** Missing on builds from before the notification check. */
+  diagnose?(): NativeDiagnosis | null;
+  testNotification?(): boolean;
+  openNotificationSettings?(): boolean;
+  allowBackground?(): boolean;
+};
+
+type NativeDiagnosis = {
+  notificationsEnabled: boolean;
+  blockedChannels: string[];
+  batteryOptimized: boolean;
+  backgroundRestricted: boolean;
+  watching: boolean;
+  lastCheckAt: number;
+  lastReachedAt: number;
+  startError: string | null;
 };
 
 const native = Platform.OS === 'android' ? requireOptionalNativeModule<RelayWatch>('RelayWatch') : null;
@@ -36,6 +52,92 @@ function hasPushProject(): boolean {
 export const watchAvailable = !!native && !hasPushProject();
 
 let enabled: boolean | null = null;
+
+let askedThisLaunch = false;
+
+/**
+ * Whether Android lets Relay show notifications. With [ask], shows Android's
+ * prompt when it still can (once per launch: Android itself stops showing it
+ * after it's been refused twice). Before, the prompt only came the very
+ * first time, so dismissing it once silenced Relay for good.
+ */
+export async function notificationsAllowed(ask: boolean): Promise<boolean> {
+  let perm = await Notifications.getPermissionsAsync();
+  if (!perm.granted && ask && perm.canAskAgain && !askedThisLaunch) {
+    askedThisLaunch = true;
+    perm = await Notifications.requestPermissionsAsync();
+  }
+  return perm.granted;
+}
+
+/** What may keep notifications from showing on this phone (Settings' check). */
+export type NotificationCheck = {
+  /** Android's permission for Relay (and not switched off in its settings). */
+  allowed: boolean;
+  /** Channels the user switched off ("Task updates", ...). */
+  blockedChannels: string[];
+  /** Android may pause Relay's watcher to save battery. */
+  batteryOptimized: boolean;
+  /** Battery use is set to "Restricted": the watcher can't run in the background at all. */
+  backgroundRestricted: boolean;
+  /** The background watcher is running now. */
+  watching: boolean;
+  /** When the watcher last checked, and last reached the PC (ms, 0 = not yet). */
+  lastCheckAt: number;
+  lastReachedAt: number;
+  /** Why Android refused to start the watcher, if it did. */
+  startError: string | null;
+};
+
+export async function checkNotifications(): Promise<NotificationCheck | null> {
+  if (!native?.diagnose || !watchAvailable) return null;
+  try {
+    const d = native.diagnose();
+    if (!d) return null;
+    const allowed = (await Notifications.getPermissionsAsync()).granted && d.notificationsEnabled;
+    return {
+      allowed,
+      blockedChannels: d.blockedChannels ?? [],
+      batteryOptimized: !!d.batteryOptimized,
+      backgroundRestricted: !!d.backgroundRestricted,
+      watching: !!d.watching,
+      lastCheckAt: d.lastCheckAt || 0,
+      lastReachedAt: d.lastReachedAt || 0,
+      startError: d.startError ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Shows a sample notification. False when Android won't show it. */
+export function sendTestNotification(): boolean {
+  try {
+    return native?.testNotification?.() ?? false;
+  } catch {
+    return false;
+  }
+}
+
+/** Opens Relay's page in Android's notification settings. */
+export function openNotificationSettings(): boolean {
+  try {
+    return native?.openNotificationSettings?.() ?? false;
+  } catch {
+    return false;
+  }
+}
+
+/** Asks Android to stop pausing Relay in the background. */
+export function allowBackground(): boolean {
+  try {
+    return native?.allowBackground?.() ?? false;
+  } catch {
+    return false;
+  }
+}
+
+export const checkAvailable = watchAvailable && typeof native?.diagnose === 'function';
 
 export function setWatchEnabled(on: boolean) {
   enabled = on;
@@ -83,8 +185,8 @@ export const alwaysAvailable = watchAvailable && typeof native?.startAlways === 
 /**
  * Keeps the watcher running between tasks, with a quiet "Ready" notification,
  * so a task started on the PC or by a schedule notifies within seconds instead
- * of at the next 15-minute check-in. Asks for notification permission the
- * first time. Call while the app is open (Android only lets it start then).
+ * of at the next 15-minute check-in. Call while the app is open (Android
+ * only lets it start then).
  */
 export async function watchAlways(client: RelayClient): Promise<boolean> {
   if (!native?.startAlways || !watchAvailable) return false;
@@ -93,11 +195,8 @@ export async function watchAlways(client: RelayClient): Promise<boolean> {
     if (!enabled) return false;
     if (alwaysPref === null) alwaysPref = (await loadAlways());
     if (!alwaysPref) return false;
-    let perm = await Notifications.getPermissionsAsync();
-    if (!perm.granted && perm.canAskAgain && perm.status === 'undetermined') {
-      perm = await Notifications.requestPermissionsAsync();
-    }
-    if (!perm.granted) return false;
+    // Runs even without permission: Android still lets the watcher run,
+    // and its notifications appear as soon as they're allowed.
     const scheme = typeof Constants.expoConfig?.scheme === 'string' ? Constants.expoConfig.scheme : 'relay';
     return native.startAlways(client.creds.url, client.creds.token, scheme);
   } catch {
@@ -129,12 +228,8 @@ export async function watchChat(client: RelayClient, sessionId: string | null): 
   try {
     if (enabled === null) enabled = (await loadPushPrefs()).enabled;
     if (!enabled) return;
-    let perm = await Notifications.getPermissionsAsync();
-    // Asked once, the first time a chat works, while the app is open.
-    if (!perm.granted && perm.canAskAgain && perm.status === 'undetermined') {
-      perm = await Notifications.requestPermissionsAsync();
-    }
-    if (!perm.granted) return;
+    // Asks when a chat starts working, if launch didn't get an answer.
+    await notificationsAllowed(true);
     const scheme = typeof Constants.expoConfig?.scheme === 'string' ? Constants.expoConfig.scheme : 'relay';
     native.start(client.creds.url, client.creds.token, scheme, sessionId);
   } catch {
