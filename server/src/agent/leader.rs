@@ -50,9 +50,17 @@ const MAX_QUOTES: usize = 4;
 const MAX_CONSTRAINTS: usize = 6;
 const MAX_CHECKS: usize = 6;
 const MIN_GOAL_CHARS: usize = 15;
-const MAX_GOAL_CHARS: usize = 300;
+const MAX_GOAL_CHARS: usize = 600;
 const MIN_QUOTE_CHARS: usize = 8;
-const MAX_FIELD_CHARS: usize = 300;
+const MAX_FIELD_CHARS: usize = 400;
+/// Sentences a goal may have. One goal often takes a sentence for the
+/// change, one for the behaviour and one for an edge case.
+const MAX_GOAL_SENTENCES: usize = 3;
+/// The grammar's caps sit well above the checks below. A grammar cap cuts
+/// the model off mid-word, which silently garbles a goal or a quote; a
+/// check over the limit instead says what to fix.
+const GRAMMAR_SLACK: usize = 2;
+const MAX_QUOTE_GRAMMAR: usize = 1500;
 /// File text put straight into a worker's brief.
 const FILE_CHARS: usize = 6_000;
 const BRIEF_FILE_BUDGET: usize = 18_000;
@@ -171,8 +179,8 @@ pub fn definition() -> Value {
                     "goal": {
                         "type": "string",
                         "minLength": MIN_GOAL_CHARS,
-                        "maxLength": MAX_GOAL_CHARS,
-                        "description": "One concrete outcome in one or two sentences, e.g. 'Add a --verbose flag to cli.py that prints each file name as it is processed.' Name files and behaviour exactly; never refer to 'the above' or earlier messages."
+                        "maxLength": MAX_GOAL_CHARS * GRAMMAR_SLACK,
+                        "description": "One concrete outcome in one to three sentences (at most 600 characters), e.g. 'Add a --verbose flag to cli.py that prints each file name as it is processed.' Name files and behaviour exactly; never refer to 'the above' or earlier messages."
                     },
                     "files": {
                         "type": "array",
@@ -184,13 +192,13 @@ pub fn definition() -> Value {
                         "type": "array",
                         "minItems": 1,
                         "maxItems": MAX_QUOTES,
-                        "items": {"type": "string", "minLength": MIN_QUOTE_CHARS, "maxLength": 600},
-                        "description": "Exact sentences copied from the user's messages that this piece of work comes from. Copy them word for word; do not reword. Relay checks them."
+                        "items": {"type": "string", "minLength": MIN_QUOTE_CHARS, "maxLength": MAX_QUOTE_GRAMMAR},
+                        "description": "Exact sentences copied from the user's messages that this piece of work comes from. Copy them word for word; do not reword. To skip part of a long sentence, put ... where you cut. Relay checks them."
                     },
                     "constraints": {
                         "type": "array",
                         "maxItems": MAX_CONSTRAINTS,
-                        "items": {"type": "string", "maxLength": MAX_FIELD_CHARS},
+                        "items": {"type": "string", "maxLength": MAX_FIELD_CHARS * GRAMMAR_SLACK},
                         "description": "Rules the worker must keep, e.g. 'Do not change the public API of parse()'. Empty if none."
                     },
                     "continue_step": {
@@ -283,9 +291,10 @@ const VAGUE: &[&str] = &[
     "the user wants",
     "etc.",
     "and so on",
-    "todo",
     "tbd",
-    "<",
+    "<placeholder>",
+    "<fill in",
+    "<your ",
 ];
 
 fn normalize(s: &str) -> String {
@@ -308,10 +317,54 @@ fn safe_relative(path: &str) -> bool {
         && !p.split('/').any(|part| part == "..")
 }
 
+/// Counts sentences the way a reader would: a stop only ends a sentence when
+/// a space or the end follows it, so dots in `cli.py`, `v1.0.21` or
+/// `serde::de` never split one. "e.g." and "i.e." don't end one either, and
+/// a "sentence" needs three words, so a trailing "(see notes)." is no extra.
 fn sentences(s: &str) -> usize {
-    s.split(['.', '!', '?'])
-        .filter(|part| part.split_whitespace().count() >= 3)
-        .count()
+    const ABBREV: &[&str] = &["e.g.", "i.e.", "etc.", "vs.", "approx.", "incl.", "no."];
+    let mut count = 0;
+    let mut words = 0;
+    for w in s.split_whitespace() {
+        words += 1;
+        let lower = w.to_lowercase();
+        let stop = lower
+            .trim_end_matches(['"', '\'', ')', ']', '`', '*'])
+            .ends_with(['.', '!', '?'])
+            && !ABBREV.iter().any(|a| lower.trim_start_matches(['(', '"', '\'']).starts_with(a));
+        if stop {
+            if words >= 3 {
+                count += 1;
+            }
+            words = 0;
+        }
+    }
+    if words >= 3 {
+        count += 1;
+    }
+    count
+}
+
+/// Whether a quote is the user's words. "..." or "…" mark a cut: each
+/// piece must appear, in order, in the same message.
+fn quoted(quote: &str, said: &[String]) -> bool {
+    let pieces: Vec<String> = quote
+        .replace('…', "...")
+        .split("...")
+        .map(normalize)
+        .filter(|p| !p.is_empty())
+        .collect();
+    !pieces.is_empty()
+        && said.iter().any(|m| {
+            let mut from = 0;
+            pieces.iter().all(|p| match m[from..].find(p.as_str()) {
+                Some(at) => {
+                    from += at + p.len();
+                    true
+                }
+                None => false,
+            })
+        })
 }
 
 /// Checks a brief against the leader chat's user messages. Returns every
@@ -326,11 +379,14 @@ pub fn validate(brief: &Brief, user_messages: &[String]) -> Vec<String> {
         ));
     } else if goal_chars > MAX_GOAL_CHARS {
         problems.push(format!(
-            "goal: over {MAX_GOAL_CHARS} characters. A worker gets one small goal: split this into several delegate calls."
+            "goal: {goal_chars} characters, the limit is {MAX_GOAL_CHARS}. Keep the one outcome and its exact names; move rules into constraints and file names into files, or split separate outcomes into later delegate calls."
         ));
     }
-    if sentences(goal) > 2 {
-        problems.push("goal: more than two sentences. Give the worker one goal and split the rest into later delegate calls.".into());
+    let n = sentences(goal);
+    if n > MAX_GOAL_SENTENCES {
+        problems.push(format!(
+            "goal: {n} sentences, the limit is {MAX_GOAL_SENTENCES}. Keep the one outcome; move rules into constraints, or split separate outcomes into later delegate calls."
+        ));
     }
     let mut fields: Vec<(&str, &str)> = vec![("goal", goal)];
     fields.extend(brief.constraints.iter().map(|c| ("constraints", c.as_str())));
@@ -368,12 +424,12 @@ pub fn validate(brief: &Brief, user_messages: &[String]) -> Vec<String> {
     }
     let said: Vec<String> = user_messages.iter().map(|m| normalize(m)).collect();
     for q in &brief.user_words {
-        let n = normalize(q);
+        let n = normalize(&q.replace('…', " ").replace("...", " "));
         if n.chars().count() < MIN_QUOTE_CHARS {
             problems.push(format!(
                 "user_words: \"{q}\" is too short to stand on its own. Copy the whole sentence."
             ));
-        } else if !said.iter().any(|m| m.contains(&n)) {
+        } else if !quoted(q, &said) {
             problems.push(format!(
                 "user_words: \"{q}\" isn't in the user's messages. Copy their words exactly instead of rewording them."
             ));
@@ -387,7 +443,10 @@ pub fn validate(brief: &Brief, user_messages: &[String]) -> Vec<String> {
         if c.trim().is_empty() {
             problems.push("constraints: remove the empty entry.".into());
         } else if c.chars().count() > MAX_FIELD_CHARS {
-            problems.push(format!("constraints: keep each under {MAX_FIELD_CHARS} characters."));
+            problems.push(format!(
+                "constraints: one is {} characters, the limit is {MAX_FIELD_CHARS}. Split it into separate rules.",
+                c.chars().count()
+            ));
         }
     }
 
@@ -1368,6 +1427,60 @@ mod tests {
     }
 
     #[test]
+    fn realistic_long_briefs_pass() {
+        // The kind of brief a local model writes: file names, versions,
+        // generics and "e.g." in a goal that is long but still one outcome.
+        let users = vec![
+            "The settings page should remember the last tab I had open. Right now it always jumps back to General, which is annoying when I'm tweaking the model options over and over.".to_string(),
+        ];
+        let b = Brief {
+            goal: "In mobile/src/app/settings.tsx, remember the last opened tab (e.g. Models) with saveFlag('relay.settingsTab') from lib/storage.ts and restore it on mount, falling back to General when nothing is stored. Keep the Vec<String> of tab ids in server/src/config.rs unchanged; this targets v1.0.21 only.".into(),
+            files: vec!["mobile/src/app/settings.tsx".into(), "mobile/src/lib/storage.ts".into()],
+            user_words: vec![
+                "The settings page should remember the last tab I had open.".into(),
+                "it always jumps back to General… when I'm tweaking the model options".into(),
+            ],
+            constraints: vec![
+                "Do not add a TODO comment or new dependency; use the existing loadFlag and saveFlag helpers in mobile/src/lib/storage.ts, and wrap both calls so a storage error falls back to the General tab instead of crashing the screen.".into(),
+            ],
+            done_when: vec![Check {
+                kind: "file_contains".into(),
+                path: "mobile/src/app/settings.tsx".into(),
+                text: "relay.settingsTab".into(),
+                command: String::new(),
+            }],
+            continue_step: None,
+        };
+        assert_eq!(validate(&b, &users), Vec::<String>::new());
+    }
+
+    #[test]
+    fn cut_quotes_must_still_be_the_users_words_in_order() {
+        let mut b = brief();
+        b.user_words = vec!["Can you add ... prints each file".into()];
+        assert_eq!(validate(&b, &users()), Vec::<String>::new());
+        b.user_words = vec!["prints each file ... Can you add".into()];
+        assert!(validate(&b, &users()).iter().any(|x| x.contains("isn't in the user's messages")));
+        b.user_words = vec!["Can you add ... a red button".into()];
+        assert!(validate(&b, &users()).iter().any(|x| x.contains("isn't in the user's messages")));
+    }
+
+    #[test]
+    fn dots_inside_names_are_not_sentences() {
+        assert_eq!(sentences("Rename cli.py to main.py and bump v1.0.21 in Cargo.toml."), 1);
+        assert_eq!(sentences("Use a helper, e.g. normalize() in leader.rs, for this. Keep tests green."), 2);
+        assert_eq!(sentences("Fix it. Now. Please do it now. And then this one too."), 2);
+    }
+
+    #[test]
+    fn over_long_goals_say_the_limit() {
+        let mut b = brief();
+        b.goal = "Add a verbose flag that prints names ".repeat(20);
+        let p = validate(&b, &users());
+        assert!(p.iter().any(|x| x.contains("the limit is 600")), "{p:?}");
+    }
+
+    #[test]
     fn quotes_must_be_the_users_words() {
         let mut b = brief();
         b.user_words = vec!["the user wants a flag for verbose output".into()];
@@ -1386,7 +1499,9 @@ mod tests {
         b.goal = "Fix it".into();
         assert!(validate(&b, &users()).iter().any(|x| x.contains("too short")));
         b.goal = "Add the flag to the parser. Then print each file name. Then update the README with docs.".into();
-        assert!(validate(&b, &users()).iter().any(|x| x.contains("more than two sentences")));
+        assert!(validate(&b, &users()).is_empty(), "three sentences are fine");
+        b.goal = "Add the flag to the parser. Then print each file name. Then update the README with docs. Then bump the version number.".into();
+        assert!(validate(&b, &users()).iter().any(|x| x.contains("4 sentences")));
         // "todo" only as a word, not inside "todos.py".
         b.goal = "Add a --verbose flag to todos.py that prints each file name.".into();
         assert!(validate(&b, &users()).is_empty());
