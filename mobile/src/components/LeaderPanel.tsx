@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { useClient } from '../lib/connection';
+import { loadFlag, saveFlag } from '../lib/storage';
 import type { Delegation, DelegationStatus } from '../lib/types';
 import { m3, radius, space, type } from './theme';
 import { Icon, type IconName } from './ui';
@@ -97,8 +98,40 @@ function latestRounds(all: Delegation[]): Delegation[] {
   return [...byStep.values()];
 }
 
+const SHOWN_KEY = 'relay.leaderSteps';
+
+/**
+ * Whether the steps panel (or a worker's banner) is on screen. Hidden, it
+ * takes no room at all; the button in the chat's header brings it back.
+ * Remembered on this device.
+ */
+export function useStepsShown(): [boolean, () => void] {
+  const [shown, setShown] = useState(true);
+  useEffect(() => {
+    loadFlag(SHOWN_KEY)
+      .then((v) => setShown(v !== 'hidden'))
+      .catch(() => undefined);
+  }, []);
+  const toggle = useCallback(() => {
+    setShown((s) => {
+      saveFlag(SHOWN_KEY, s ? 'hidden' : 'shown').catch(() => undefined);
+      return !s;
+    });
+  }, []);
+  return [shown, toggle];
+}
+
 /** A task leader's steps: what each worker is doing and how its result checked out. */
-export function LeaderPanel({ sessionId, running }: { sessionId: string; running: boolean }) {
+export function LeaderPanel({
+  sessionId,
+  running,
+  onHide,
+}: {
+  sessionId: string;
+  running: boolean;
+  /** Takes the panel off the screen (the header button brings it back). */
+  onHide: () => void;
+}) {
   const { list: all } = useDelegations(sessionId, running);
   const [open, setOpen] = useState(true);
   if (!all.length) return null;
@@ -112,27 +145,37 @@ export function LeaderPanel({ sessionId, running }: { sessionId: string; running
   if (active) parts.push('1 working');
   return (
     <View style={styles.panel}>
-      <Pressable
-        onPress={() => setOpen((o) => !o)}
-        style={styles.head}
-        accessibilityRole="button"
-        accessibilityLabel={open ? 'Hide steps' : 'Show steps'}
-      >
-        <Icon name="sitemap-outline" size={18} color={m3.primary} />
-        <Text style={[type.titleSmall, styles.headTitle]}>Steps</Text>
-        <Text style={[type.bodySmall, styles.headSub]} numberOfLines={1}>
-          {parts.join(' · ')}
-        </Text>
-        <Icon name={open ? 'chevron-down' : 'chevron-up'} size={20} color={m3.onSurfaceVariant} />
-      </Pressable>
+      <View style={styles.headRow}>
+        <Pressable
+          onPress={() => setOpen((o) => !o)}
+          style={styles.head}
+          accessibilityRole="button"
+          accessibilityLabel={open ? 'Collapse the steps' : 'Expand the steps'}
+        >
+          <Icon name="sitemap-outline" size={18} color={m3.primary} />
+          <Text style={[type.titleSmall, styles.headTitle]}>Steps</Text>
+          <Text style={[type.bodySmall, styles.headSub]} numberOfLines={1}>
+            {parts.join(' · ')}
+          </Text>
+          <Icon name={open ? 'chevron-down' : 'chevron-up'} size={20} color={m3.onSurfaceVariant} />
+        </Pressable>
+        <Pressable
+          onPress={onHide}
+          hitSlop={8}
+          style={styles.hide}
+          accessibilityRole="button"
+          accessibilityLabel="Hide the steps panel"
+          accessibilityHint="Bring it back with the steps button at the top"
+        >
+          <Icon name="close" size={18} color={m3.onSurfaceVariant} />
+        </Pressable>
+      </View>
       {open ? (
         <ScrollView style={styles.scroll} contentContainerStyle={styles.rows}>
           {list.map((d) => (
             <StepRow key={d.id} d={d} n={d.step} />
           ))}
         </ScrollView>
-      ) : active ? (
-        <StepRow d={active} n={active.step} />
       ) : null}
     </View>
   );
@@ -185,7 +228,15 @@ function StepRow({ d, n }: { d: Delegation; n: number }) {
 }
 
 /** At the top of a worker chat: which step it is and how it went. */
-export function WorkerBanner({ sessionId, running }: { sessionId: string; running: boolean }) {
+export function WorkerBanner({
+  sessionId,
+  running,
+  onHide,
+}: {
+  sessionId: string;
+  running: boolean;
+  onHide: () => void;
+}) {
   const { parent } = useDelegations(sessionId, running);
   if (!parent) return null;
   const icon = statusIcon(parent);
@@ -208,6 +259,9 @@ export function WorkerBanner({ sessionId, running }: { sessionId: string; runnin
       >
         <Text style={[type.labelLarge, { color: m3.primary }]}>Open leader</Text>
       </Pressable>
+      <Pressable onPress={onHide} hitSlop={8} accessibilityRole="button" accessibilityLabel="Hide this banner">
+        <Icon name="close" size={18} color={m3.onSurfaceVariant} />
+      </Pressable>
     </View>
   );
 }
@@ -222,10 +276,12 @@ const styles = StyleSheet.create({
     marginBottom: space.xs,
     overflow: 'hidden',
   },
-  head: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.md, minHeight: 44 },
+  headRow: { flexDirection: 'row', alignItems: 'center', paddingRight: space.sm },
+  head: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.md, minHeight: 44 },
   headTitle: { color: m3.onSurface },
   headSub: { flex: 1, minWidth: 0, color: m3.onSurfaceVariant },
-  scroll: { maxHeight: 260 },
+  scroll: { maxHeight: 220 },
+  hide: { padding: 6 },
   rows: { paddingBottom: space.xs },
   row: {
     flexDirection: 'row',

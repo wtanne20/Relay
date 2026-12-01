@@ -26,7 +26,7 @@ import {
   UserBubble,
 } from '../../components/ChatItems';
 import { ApprovalCard } from '../../components/ApprovalCard';
-import { LeaderPanel, WorkerBanner } from '../../components/LeaderPanel';
+import { LeaderPanel, WorkerBanner, useStepsShown } from '../../components/LeaderPanel';
 import { ProgressStrip, QuestionCard } from '../../components/QuestionCard';
 import { attachInvertedWheel } from '../../lib/invertedWheel';
 import { VoiceMode } from '../../components/VoiceMode';
@@ -121,6 +121,8 @@ export default function ChatScreen() {
 
   const plain = session?.project_id === CHATS_ID;
   const leader = session?.kind === 'leader';
+  const worker = session?.kind === 'worker';
+  const [stepsShown, toggleSteps] = useStepsShown();
   const here = useHere();
   const where = locationLabel(project?.location, here);
 
@@ -459,6 +461,14 @@ export default function ChatScreen() {
           ) : null}
         </View>
         {stream.status !== 'idle' ? <StatusBadge status={stream.status} /> : null}
+        {leader || worker ? (
+          <IconButton
+            icon={stepsShown ? 'sitemap' : 'sitemap-outline'}
+            label={stepsShown ? 'Hide the steps' : 'Show the steps'}
+            color={stepsShown ? m3.primary : m3.onSurfaceVariant}
+            onPress={toggleSteps}
+          />
+        ) : null}
         {plain ? null : (
           <IconButton
             icon="history"
@@ -561,8 +571,8 @@ export default function ChatScreen() {
         )}
 
         <View style={page}>
-          {leader ? <LeaderPanel sessionId={id} running={running} /> : null}
-          {session?.kind === 'worker' ? <WorkerBanner sessionId={id} running={running} /> : null}
+          {leader && stepsShown ? <LeaderPanel sessionId={id} running={running} onHide={toggleSteps} /> : null}
+          {worker && stepsShown ? <WorkerBanner sessionId={id} running={running} onHide={toggleSteps} /> : null}
           {stream.linkError && stream.link !== 'live' ? (
             <Banner kind="warning" message={stream.linkError} actionLabel="Retry" onAction={stream.reconnect} />
           ) : null}
