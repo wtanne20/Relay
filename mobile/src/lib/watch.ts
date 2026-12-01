@@ -11,12 +11,14 @@ import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
 import type { RelayClient } from './api';
-import { loadPushPrefs } from './storage';
+import { loadFlag, loadPushPrefs, saveFlag } from './storage';
 
 type RelayWatch = {
   start(url: string, token: string, scheme: string, sessionId: string | null): boolean;
   stop(): void;
   setViewing(sessionId: string | null): void;
+  /** Missing on builds from before always-on watching. */
+  startAlways?(url: string, token: string, scheme: string): boolean;
   /** Missing on builds from before background tasks. */
   startChecking?(url: string, token: string, scheme: string): boolean;
   stopChecking?(): void;
@@ -64,6 +66,61 @@ export async function checkInBackground(client: RelayClient): Promise<void> {
   } catch {
     // Notifications are a nice-to-have.
   }
+}
+
+const ALWAYS_KEY = 'relay.watchAlways';
+
+let alwaysPref: boolean | null = null;
+
+/** Whether the watcher keeps running between tasks (on unless turned off). */
+export async function watchAlwaysPref(): Promise<boolean> {
+  if (alwaysPref === null) alwaysPref = await loadAlways();
+  return alwaysPref;
+}
+
+export const alwaysAvailable = watchAvailable && typeof native?.startAlways === 'function';
+
+/**
+ * Keeps the watcher running between tasks, with a quiet "Ready" notification,
+ * so a task started on the PC or by a schedule notifies within seconds instead
+ * of at the next 15-minute check-in. Asks for notification permission the
+ * first time. Call while the app is open (Android only lets it start then).
+ */
+export async function watchAlways(client: RelayClient): Promise<boolean> {
+  if (!native?.startAlways || !watchAvailable) return false;
+  try {
+    if (enabled === null) enabled = (await loadPushPrefs()).enabled;
+    if (!enabled) return false;
+    if (alwaysPref === null) alwaysPref = (await loadAlways());
+    if (!alwaysPref) return false;
+    let perm = await Notifications.getPermissionsAsync();
+    if (!perm.granted && perm.canAskAgain && perm.status === 'undetermined') {
+      perm = await Notifications.requestPermissionsAsync();
+    }
+    if (!perm.granted) return false;
+    const scheme = typeof Constants.expoConfig?.scheme === 'string' ? Constants.expoConfig.scheme : 'relay';
+    return native.startAlways(client.creds.url, client.creds.token, scheme);
+  } catch {
+    return false;
+  }
+}
+
+/** Turns always-on watching on or off (off stops the watcher until a chat works). */
+export async function setWatchAlways(client: RelayClient | null, on: boolean): Promise<void> {
+  alwaysPref = on;
+  await saveAlways(on);
+  if (on) {
+    if (client) await watchAlways(client);
+  } else {
+    native?.stop();
+  }
+}
+
+async function loadAlways(): Promise<boolean> {
+  return (await loadFlag(ALWAYS_KEY)) !== 'off';
+}
+async function saveAlways(on: boolean): Promise<void> {
+  await saveFlag(ALWAYS_KEY, on ? 'on' : 'off');
 }
 
 /** Starts watching (no-op if already watching); call while the app is open. */

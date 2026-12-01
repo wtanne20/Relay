@@ -2,7 +2,7 @@ import * as Notifications from 'expo-notifications';
 import { DarkTheme, Stack, ThemeProvider, router, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { AppState, Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { DialogHost } from '../components/Dialogs';
@@ -13,6 +13,7 @@ import { useWide } from '../lib/layout';
 import { ConnectionProvider, useConnection } from '../lib/connection';
 import { emit } from '../lib/events';
 import { answerFromNotification, configureNotificationHandler, refreshPushRegistration } from '../lib/push';
+import { watchAlways } from '../lib/watch';
 import { onShare, takeShare } from '../lib/share';
 
 configureNotificationHandler();
@@ -56,7 +57,14 @@ function PushBridge() {
   }, [response, client]);
 
   useEffect(() => {
-    if (client) refreshPushRegistration(client).catch(() => undefined);
+    if (!client) return;
+    refreshPushRegistration(client).catch(() => undefined);
+    // Android may have stopped the background watcher; start it again
+    // whenever Relay comes back to the front.
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') watchAlways(client).catch(() => undefined);
+    });
+    return () => sub.remove();
   }, [client]);
 
   return null;

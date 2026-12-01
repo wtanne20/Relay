@@ -6,9 +6,10 @@ import { useConnection } from '../lib/connection';
 import { emit, on } from '../lib/events';
 import { SIDEBAR_COMPACT_BELOW } from '../lib/layout';
 import { imagesApi, type ImageChat, type ImageProject } from '../lib/images';
-import { CHATS_ID, type ModelStatus, type Project, type Session } from '../lib/types';
+import { CHATS_ID, runningTaskNames, workingLabel, type ModelStatus, type Project, type Session } from '../lib/types';
 import { AddProjectSheet } from './AddProjectSheet';
 import { NewImageProjectSheet } from './NewImageProjectSheet';
+import { Spinner } from './Spinner';
 import { BrainBanner, locationLabel, useHere } from './Location';
 import { m3, radius, space, statusColor, type } from './theme';
 import { Icon, IconButton, Logo } from './ui';
@@ -35,6 +36,10 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
   const [addingImages, setAddingImages] = useState(false);
   /** Queued and running background tasks. */
   const [taskCount, setTaskCount] = useState(0);
+  /** Tasks running now (they get a spinner on Tasks). */
+  const [tasksRunning, setTasksRunning] = useState(0);
+  /** Running task names by chat, so a busy chat says which task it is. */
+  const [taskNames, setTaskNames] = useState<Record<string, string>>({});
   const openRef = useRef(open);
   openRef.current = open;
 
@@ -56,8 +61,16 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
       setPlain(pl);
       client
         .queue()
-        .then((q) => setTaskCount(q.queued + q.running))
-        .catch(() => setTaskCount(0));
+        .then((q) => {
+          setTaskCount(q.queued + q.running);
+          setTasksRunning(q.running);
+          setTaskNames(runningTaskNames(q));
+        })
+        .catch(() => {
+          setTaskCount(0);
+          setTasksRunning(0);
+          setTaskNames({});
+        });
       // Expand the first project by default so a fresh install shows something.
       const expanded = Object.keys(openRef.current).length ? openRef.current : ps[0] ? { [ps[0].id]: true } : {};
       if (expanded !== openRef.current) setOpen(expanded);
@@ -152,7 +165,14 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
           label="Tasks"
           active={pathname === '/tasks'}
           onPress={() => go('/tasks')}
-          trailing={taskCount ? <Text style={[type.labelMedium, styles.count]}>{taskCount}</Text> : undefined}
+          trailing={
+            taskCount ? (
+              <View style={styles.countRow}>
+                {tasksRunning ? <Spinner size={14} label={`${tasksRunning} running`} /> : null}
+                <Text style={[type.labelMedium, styles.count]}>{taskCount}</Text>
+              </View>
+            ) : undefined
+          }
         />
       </View>
 
@@ -168,6 +188,7 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
             small
             active={activeSession === s.id}
             status={s.status}
+            busyLabel={workingLabel(taskNames[s.id])}
             onPress={() => go({ pathname: '/session/[id]', params: { id: s.id, title: s.title } })}
           />
         ))}
@@ -197,6 +218,7 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
                 label={p.name}
                 where={where && !where.brain ? where : null}
                 active={activeProject === p.id}
+                running={p.running}
                 onPress={() => go({ pathname: '/project/[id]', params: { id: p.id, name: p.name } })}
                 trailing={
                   <IconButton
@@ -217,6 +239,7 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
                       small
                       active={activeSession === s.id}
                       status={s.status}
+                      busyLabel={workingLabel(taskNames[s.id])}
                       onPress={() => go({ pathname: '/session/[id]', params: { id: s.id, title: s.title } })}
                     />
                   ))}
@@ -251,6 +274,8 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
                 icon={expanded ? 'image-multiple' : 'image-multiple-outline'}
                 label={p.name}
                 active={activeImageProject === p.id}
+                running={p.running}
+                runningLabel={(n) => (n === 1 ? 'Drawing…' : `${n} drawing`)}
                 onPress={() => go({ pathname: '/images/[id]', params: { id: p.id, name: p.name } })}
                 trailing={
                   <IconButton
@@ -375,8 +400,13 @@ function Row({
   trailing,
   where,
   busyLabel = 'Working…',
+  running = 0,
+  runningLabel = (n) => (n === 1 ? '1 chat working' : `${n} chats working`),
 }: {
   busyLabel?: string;
+  /** For a project: how many of its chats are working. */
+  running?: number;
+  runningLabel?: (n: number) => string;
   where?: { text: string; online: boolean } | null;
   label: string;
   icon?: Parameters<typeof Icon>[0]['name'];
@@ -388,6 +418,7 @@ function Row({
   trailing?: React.ReactNode;
 }) {
   const busy = status === 'running';
+  const spin = busy || running > 0;
   const flagged = status === 'error';
   return (
     <View style={[styles.rowWrap, active && styles.active]}>
@@ -399,7 +430,13 @@ function Row({
           (hovered || pressed) && !active && styles.hover,
         ]}
         accessibilityRole="button"
-        accessibilityLabel={where ? `${label}, files on ${where.text}${where.online ? '' : ' (offline)'}` : label}
+        accessibilityLabel={[
+          label,
+          where ? `files on ${where.text}${where.online ? '' : ' (offline)'}` : null,
+          busy ? busyLabel : running > 0 ? runningLabel(running) : null,
+        ]
+          .filter(Boolean)
+          .join(', ')}
         accessibilityState={{ selected: !!active }}
       >
         {icon ? <Icon name={icon} size={20} color={active ? m3.onSecondaryContainer : m3.onSurfaceVariant} /> : null}
@@ -415,9 +452,9 @@ function Row({
           >
             {label}
           </Text>
-          {busy ? (
+          {busy || running > 0 ? (
             <Text style={[type.bodySmall, styles.working]} numberOfLines={1}>
-              {busyLabel}
+              {busy ? busyLabel : runningLabel(running)}
             </Text>
           ) : null}
           {where ? (
@@ -430,7 +467,7 @@ function Row({
             </View>
           ) : null}
         </View>
-        {busy ? <ActivityIndicator size="small" color={statusColor.running} /> : null}
+        {spin ? <Spinner size={16} color={statusColor.running} /> : null}
         {flagged ? <View style={[styles.dot, { backgroundColor: m3.error }]} /> : null}
       </Pressable>
       {trailing}
@@ -509,6 +546,7 @@ const styles = StyleSheet.create({
     paddingVertical: space.sm,
   },
   dot: { width: 8, height: 8, borderRadius: 4 },
+  countRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   count: {
     minWidth: 22,
     paddingHorizontal: 6,

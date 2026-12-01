@@ -2349,9 +2349,29 @@ fn validate_folder(path: &str) -> ApiResult<String> {
 }
 
 async fn list_projects(State(s): State<AppState>) -> ApiResult<Json<Value>> {
-    let projects = s.db.call(|c| db::list_projects(c)).await?;
+    let (projects, running) = s
+        .db
+        .call(|c| Ok((db::list_projects(c)?, db::running_sessions(c)?)))
+        .await?;
     let devices = s.devices.list().await?;
-    let list: Vec<Value> = projects.iter().map(|p| with_location(&s, p, &devices)).collect();
+    // How many chats are working in each project, so the lists can show it
+    // without loading every project's chats.
+    let mut busy: std::collections::HashMap<String, usize> = Default::default();
+    for (sid, pid) in running {
+        if s.agent.is_running(&sid) {
+            *busy.entry(pid).or_default() += 1;
+        }
+    }
+    let list: Vec<Value> = projects
+        .iter()
+        .map(|p| {
+            let mut v = with_location(&s, p, &devices);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("running".into(), json!(busy.get(&p.id).copied().unwrap_or(0)));
+            }
+            v
+        })
+        .collect();
     Ok(Json(json!({ "projects": list })))
 }
 

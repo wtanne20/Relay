@@ -5,7 +5,7 @@ import { Platform } from 'react-native';
 
 import type { RelayClient } from './api';
 import { loadPushPrefs, savePushPrefs } from './storage';
-import { checkInBackground, setWatchEnabled, watchAvailable } from './watch';
+import { checkInBackground, setWatchEnabled, watchAlways, watchAvailable } from './watch';
 
 /** Show notifications while the app is open too. */
 export function configureNotificationHandler() {
@@ -122,6 +122,7 @@ export async function enablePush(client: RelayClient): Promise<string> {
     await savePushPrefs({ enabled: true, token: null });
     setWatchEnabled(true);
     await checkInBackground(client);
+    await watchAlways(client);
     return 'local';
   }
   if (!pid) {
@@ -160,13 +161,21 @@ export async function disablePush(client: RelayClient | null): Promise<void> {
 export async function refreshPushRegistration(client: RelayClient): Promise<void> {
   const prefs = await loadPushPrefs();
   if (!prefs.enabled) return;
-  const perm = await Notifications.getPermissionsAsync();
-  if (!perm.granted && prefs.token === null) return; // never set up; don't prompt on launch
   if (watchAvailable) {
-    // Nothing to register; check in now and then for background tasks.
+    // Nothing to register. Ask for permission once (Android 13 and later
+    // show nothing without it), then keep watching for tasks started
+    // anywhere and check in now and then as a backstop.
+    let perm = await Notifications.getPermissionsAsync();
+    if (!perm.granted && perm.canAskAgain && perm.status === 'undetermined') {
+      perm = await Notifications.requestPermissionsAsync();
+    }
+    if (!perm.granted) return;
     await checkInBackground(client);
+    await watchAlways(client);
     return;
   }
+  const perm = await Notifications.getPermissionsAsync();
+  if (!perm.granted && prefs.token === null) return; // never set up; don't prompt on launch
   try {
     await enablePush(client);
   } catch {

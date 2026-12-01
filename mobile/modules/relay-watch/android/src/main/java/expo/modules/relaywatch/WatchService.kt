@@ -43,12 +43,18 @@ class WatchService : Service() {
     const val EXTRA_TOKEN = "token"
     const val EXTRA_SCHEME = "scheme"
     const val EXTRA_SESSION = "session"
+    /** Keep watching while nothing runs, for tasks started anywhere (the PC, a schedule). */
+    const val EXTRA_ALWAYS = "always"
+    const val KEY_ALWAYS = "watch_always"
     const val ACTION_DECIDE = "expo.modules.relaywatch.DECIDE"
     const val EXTRA_CALL = "call"
     const val EXTRA_DECISION = "decision"
     private const val CHANNEL_WORKING = "relay_working"
     private const val ONGOING_ID = 7301
     private const val POLL_MS = 4000L
+    /** How often an always-on watcher checks while nothing runs, or can't reach the PC. */
+    private const val IDLE_MS = 20L * 1000
+    private const val AWAY_MS = 60L * 1000
     /** How long a finished chat waits for its summary before notifying without one. */
     private const val SUMMARY_WAIT_MS = 30L * 1000
     /** Give up after this long without reaching the PC. */
@@ -82,6 +88,7 @@ class WatchService : Service() {
   /** Approval notifications still showing: tool call id -> notification id. */
   private val asking = HashMap<String, Int>()
   private var idlePolls = 0
+  private var always = false
   private var lastReached = System.currentTimeMillis()
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -109,28 +116,39 @@ class WatchService : Service() {
       handler?.post { decide(session, call, decision) }
       return START_NOT_STICKY
     }
-    val url = intent?.getStringExtra(EXTRA_URL)
-    val tok = intent?.getStringExtra(EXTRA_TOKEN)
+    var url = intent?.getStringExtra(EXTRA_URL)
+    var tok = intent?.getStringExtra(EXTRA_TOKEN)
+    val prefs = Notifier.prefs(this)
+    if (intent == null && prefs.getBoolean(KEY_ALWAYS, false)) {
+      // Android restarted the always-on watcher: pick up where it was.
+      Notifier.server(this)?.let { (u, t) -> url = u; tok = t }
+    }
     if (url.isNullOrBlank() || tok.isNullOrBlank()) {
       if (baseUrl.isEmpty()) stopSelf()
       return START_NOT_STICKY
     }
     synchronized(lock) {
-      baseUrl = url.trimEnd('/')
-      token = tok
-      scheme = intent.getStringExtra(EXTRA_SCHEME) ?: "relay"
+      baseUrl = url!!.trimEnd('/')
+      token = tok!!
+      scheme = intent?.getStringExtra(EXTRA_SCHEME) ?: prefs.getString("watch_scheme", null) ?: "relay"
+      prefs.edit().putString("watch_scheme", scheme).apply()
+      // A chat's own start never turns always-on watching off.
+      if (intent?.getBooleanExtra(EXTRA_ALWAYS, false) == true || (intent == null && prefs.getBoolean(KEY_ALWAYS, false))) {
+        always = true
+        prefs.edit().putBoolean(KEY_ALWAYS, true).apply()
+      }
       Notifier.saveServer(this, baseUrl, token)
       idlePolls = 0
       lastReached = System.currentTimeMillis()
       // The chat that just started counts as running even if it finishes
       // before the first check.
-      intent.getStringExtra(EXTRA_SESSION)?.let { id ->
+      intent?.getStringExtra(EXTRA_SESSION)?.let { id ->
         if (chats[id]?.status != "running") chats[id] = Chat("running", chats[id]?.title ?: "", chats[id]?.project ?: "")
       }
     }
     handler?.removeCallbacksAndMessages(null)
     handler?.post { poll() }
-    return START_REDELIVER_INTENT
+    return if (always) START_STICKY else START_REDELIVER_INTENT
   }
 
   override fun onDestroy() {
@@ -174,18 +192,25 @@ class WatchService : Service() {
       finishing = waiting.size
       if (running.isEmpty() && finishing == 0) idlePolls++ else idlePolls = 0
     }
-    if ((reached && idlePolls >= 2) || now - lastReached > UNREACHABLE_MS) {
+    if (!always && ((reached && idlePolls >= 2) || now - lastReached > UNREACHABLE_MS)) {
       stopSelf()
       return
     }
+    val idle = running.isEmpty() && finishing == 0
     val text = when {
       !reached -> "Can't reach your PC right now"
+      idle -> "Ready to tell you when a task finishes"
       running.isEmpty() && finishing > 0 -> "Wrapping up"
       running.size == 1 -> "Working: ${running[0].title.ifBlank { "a chat" }}"
       else -> "${running.size} chats working"
     }
     manager().notify(ONGOING_ID, ongoing(text))
-    handler?.postDelayed({ poll() }, POLL_MS)
+    val next = when {
+      always && !reached -> AWAY_MS
+      always && idle -> IDLE_MS
+      else -> POLL_MS
+    }
+    handler?.postDelayed({ poll() }, next)
   }
 
   private fun update(list: org.json.JSONArray?) {

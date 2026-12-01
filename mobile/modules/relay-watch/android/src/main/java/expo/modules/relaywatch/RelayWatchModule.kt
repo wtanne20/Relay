@@ -30,6 +30,23 @@ class RelayWatchModule : Module() {
       }
     }
 
+    // Keeps watching all the time (an ongoing "Ready" notification), so tasks
+    // started on the PC or by a schedule notify within seconds.
+    Function("startAlways") { baseUrl: String, token: String, scheme: String ->
+      val ctx = appContext.reactContext ?: return@Function false
+      val intent = Intent(ctx, WatchService::class.java)
+        .putExtra(WatchService.EXTRA_URL, baseUrl)
+        .putExtra(WatchService.EXTRA_TOKEN, token)
+        .putExtra(WatchService.EXTRA_SCHEME, scheme)
+        .putExtra(WatchService.EXTRA_ALWAYS, true)
+      try {
+        ContextCompat.startForegroundService(ctx, intent)
+        true
+      } catch (e: Exception) {
+        false
+      }
+    }
+
     // Checks in with the PC now and then, with the app closed, for tasks
     // that finished or need approval (scheduled and queued work).
     Function("startChecking") { baseUrl: String, token: String, scheme: String ->
@@ -54,6 +71,7 @@ class RelayWatchModule : Module() {
 
     Function("stop") {
       val ctx = appContext.reactContext ?: return@Function null
+      Notifier.prefs(ctx).edit().putBoolean(WatchService.KEY_ALWAYS, false).apply()
       ctx.stopService(Intent(ctx, WatchService::class.java))
       null
     }

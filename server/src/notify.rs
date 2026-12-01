@@ -179,7 +179,7 @@ pub fn definition() -> Value {
     })
 }
 
-pub const HINT: &str = "\n# Notifications\nThe notify tool reaches the user on their phone and PC even when Relay isn't open. In tasks that take more than a few minutes, or run on a schedule, send an update now and then (with progress when you can tell), ask with kind 'question' and quick replies when you can't go on without a decision, and finish with kind 'done' and a one-line result. Don't use it in quick back-and-forth chats, and don't send an update after every step.\n";
+pub const HINT: &str = "\n# Notifications\nThe notify tool reaches the user on their phone and PC even when Relay isn't open. In tasks that take more than a few minutes, or run on a schedule, send an update now and then (with progress when you can tell), ask with kind 'question' and quick replies when you can't go on without a decision, and finish with kind 'done' and a one-line result. Whenever the user asks you to let them know, notify them or ping them, use this tool for it. Don't use it in quick back-and-forth chats, and don't send an update after every step.\n";
 
 /// The tool's result for the model when the user answered.
 pub fn answered(answer: &str) -> String {

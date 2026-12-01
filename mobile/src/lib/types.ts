@@ -72,6 +72,8 @@ export interface Project {
   archived?: boolean;
   /** Which computer the folder is on (filled in by the brain). */
   location?: ProjectLocation;
+  /** How many of its chats are working right now (chat replies and tasks). */
+  running?: number;
 }
 
 /** Where a project's files live: the brain itself, or a paired computer. */
@@ -917,4 +919,16 @@ export interface QueueResponse {
   items: QueueItem[];
   queued: number;
   running: number;
+}
+
+/** The names of running background tasks, by the chat each one runs in. */
+export function runningTaskNames(q: QueueResponse): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const i of q.items) if (i.status === 'running' && i.session_id) out[i.session_id] = i.name;
+  return out;
+}
+
+/** The line under a working chat: a background task's run, or a reply. */
+export function workingLabel(task: string | undefined): string {
+  return task ? 'Task running…' : 'Working…';
 }

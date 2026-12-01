@@ -487,6 +487,15 @@ pub fn list_sessions(c: &Connection, project_id: &str) -> Result<Vec<Session>> {
     Ok(rows)
 }
 
+/// Chats marked as working right now, as (chat id, project id) pairs.
+pub fn running_sessions(c: &Connection) -> Result<Vec<(String, String)>> {
+    let mut st = c.prepare("SELECT id, project_id FROM sessions WHERE status = 'running'")?;
+    let rows = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 pub fn list_session_ids_for_project(c: &Connection, project_id: &str) -> Result<Vec<String>> {
     let mut st = c.prepare("SELECT id FROM sessions WHERE project_id = ?1")?;
     let rows = st
