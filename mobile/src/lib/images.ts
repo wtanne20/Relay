@@ -82,6 +82,8 @@ export interface ImageProject {
   created_at: string;
   updated_at: string;
   chat_count: number;
+  /** Chats drawing a picture right now. */
+  running?: number;
   cover: string | null;
 }
 
