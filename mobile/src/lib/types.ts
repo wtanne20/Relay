@@ -169,6 +169,9 @@ export interface Delegation {
   error: string | null;
   created_at: string;
   finished_at: string | null;
+  /** The step (one per worker chat) and which round of work in that chat. */
+  step: number;
+  round: number;
 }
 
 export interface Delegations {

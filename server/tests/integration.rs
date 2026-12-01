@@ -2948,14 +2948,25 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
         "{q}"
     );
 
-    // Checks that fail make the step fail, whatever the worker says.
-    let failing = json!({
+    // More work on hello.txt without saying which step: sent back, pointing
+    // at the step that made it, and no new chat starts.
+    let mut failing = json!({
         "goal": "Create hello.txt in the project folder containing the word hi.",
         "files": [],
         "user_words": ["make hello.txt say hi"],
         "constraints": [],
         "done_when": [{"kind": "file_contains", "path": "hello.txt", "text": "goodbye"}]
     });
+    let (st, _) = prompt(format!("tool:delegate {failing}")).await;
+    assert_eq!(st, 202);
+    let r = ws.until_type("tool_result").await;
+    let text = r["content"].as_str().unwrap_or("");
+    assert!(text.contains("step 1 already worked on hello.txt") && text.contains("continue_step"), "{text}");
+    ws.until_status(&["done", "error", "stopped"]).await;
+
+    // With continue_step the same worker chat carries on. Checks that fail
+    // make the round fail, whatever the worker says.
+    failing["continue_step"] = json!(1);
     let (st, _) = prompt(format!("tool:delegate {failing}")).await;
     assert_eq!(st, 202);
     let finished = loop {
@@ -2976,6 +2987,30 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
         .unwrap_or("")
         .to_string();
     assert!(last.contains("\"result\": \"failed\"") && last.contains("goodbye"), "{last}");
+    assert!(last.contains("\"step\": 1") && last.contains("\"round\": 2"), "{last}");
+    let d = h.get(&format!("/sessions/{lid}/delegations")).await;
+    let list = d["delegations"].as_array().expect("list");
+    assert_eq!(list.len(), 2, "{d}");
+    assert_eq!(list[1]["worker_id"], wid.as_str(), "the same worker chat: {d}");
+    assert_eq!((list[1]["step"].as_u64(), list[1]["round"].as_u64()), (Some(1), Some(2)));
+    // Each round keeps its own report.
+    assert_eq!(list[0]["status"], "passed");
+    assert!(list[0]["report"].is_object() && list[1]["report"].is_object(), "{d}");
+    let wmsgs = h.get(&format!("/sessions/{wid}/messages")).await;
+    let briefs: Vec<&str> = wmsgs["messages"]
+        .as_array()
+        .expect("msgs")
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .filter_map(|m| m["content"].as_str())
+        .collect();
+    assert_eq!(briefs.len(), 2, "{wmsgs}");
+    assert!(briefs[1].starts_with("# More work on this step"), "{}", briefs[1]);
+    let parent = h.get(&format!("/sessions/{wid}/delegations")).await;
+    assert_eq!(parent["parent"]["round"], 2);
+    // No third chat: the project has the leader, the worker and nothing else.
+    let chats = h.get(&format!("/projects/{pid}/sessions")).await;
+    assert_eq!(chats["sessions"].as_array().map(Vec::len), Some(2), "{chats}");
 
     // Only leaders delegate, and report only works in a worker chat.
     let (_, v) = h.post(&format!("/projects/{pid}/sessions"), json!({})).await;

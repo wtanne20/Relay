@@ -245,7 +245,25 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
         .iter()
         .filter(|m| m["role"] == "tool")
         .count();
-    if leading && delegated < 2 {
+    let edit = user_text.to_lowercase().starts_with("change");
+    if leading && edit && delegated == 0 {
+        let quote: String = user_text.split(['.', '\n']).next().unwrap_or("").trim().chars().take(200).collect();
+        chunks.push(chunk(json!({"reasoning_content": "Step 1 made hello.txt, so its worker carries on."}), None));
+        chunks.extend(tool_call_chunks(
+            &format!("call_{n}"),
+            "delegate",
+            &json!({
+                "goal": "Change hello.txt so it says hi there instead of hi.",
+                "files": ["hello.txt"],
+                "user_words": [quote],
+                "constraints": [],
+                "continue_step": 1,
+                "done_when": [{"kind": "file_contains", "path": "hello.txt", "text": "hi"}]
+            }),
+        ));
+    } else if leading && edit {
+        chunks.extend(text_chunks("Done: step 1's worker updated hello.txt in the same chat, and it passed the checks and the review."));
+    } else if leading && delegated < 2 {
         let quote: String = user_text.split(['.', '\n']).next().unwrap_or("").trim().chars().take(200).collect();
         let brief = if delegated == 0 {
             json!({
