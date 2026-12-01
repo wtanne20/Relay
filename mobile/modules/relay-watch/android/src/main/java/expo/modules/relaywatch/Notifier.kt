@@ -253,6 +253,26 @@ object Notifier {
     }
   }
 
+  /** A sample on the task channel, from Settings. False when Android won't show it. */
+  fun test(ctx: Context): Boolean {
+    ensureChannel(ctx)
+    val m = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (!androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return false
+    if (Build.VERSION.SDK_INT >= 26 && m.getNotificationChannel(CHANNEL_EVENTS)?.importance == NotificationManager.IMPORTANCE_NONE) return false
+    val b = NotificationCompat.Builder(ctx, CHANNEL_EVENTS)
+      .setSmallIcon(icon(ctx))
+      .setContentTitle("Test · Done")
+      .setContentText("This is how Relay tells you a task finished.")
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setAutoCancel(true)
+    return try {
+      m.notify("relay:test".hashCode(), b.build())
+      true
+    } catch (e: SecurityException) {
+      false
+    }
+  }
+
   /** "Morning summary · Done": the task's name and how it ended. */
   fun heading(name: String, status: String): String {
     val label = when (status) {

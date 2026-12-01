@@ -29,7 +29,8 @@ import { usePageStyle } from '../lib/layout';
 import { formatDuration } from '../lib/format';
 import { disablePush, enablePush, pushSupported } from '../lib/push';
 import * as Notifications from 'expo-notifications';
-import { alwaysAvailable, setWatchAlways, watchAlwaysPref, watchAvailable } from '../lib/watch';
+import { alwaysAvailable, checkAvailable, setWatchAlways, watchAlwaysPref, watchAvailable } from '../lib/watch';
+import { NotificationCheck } from '../components/NotificationCheck';
 import { loadPushPrefs } from '../lib/storage';
 import type { ServerInfo } from '../lib/types';
 
@@ -502,7 +503,8 @@ export default function SettingsScreen() {
                 }}
               />
             ) : null}
-            {blocked && watchAvailable ? (
+            {checkAvailable ? <NotificationCheck on={push} always={always} /> : null}
+            {blocked && watchAvailable && !checkAvailable ? (
               <View style={styles.note}>
                 <Icon name="bell-off-outline" size={18} color={m3.warning} />
                 <Text style={[type.bodyMedium, styles.grow]}>
