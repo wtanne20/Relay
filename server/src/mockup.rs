@@ -72,7 +72,7 @@ pub fn size_hint(source: &str) -> (u32, u32) {
     let Some(i) = lower.find("relay-size") else {
         return DEFAULT_SIZE;
     };
-    let rest = &lower[i..lower.len().min(i + 120)];
+    let rest = &lower[i..lower.floor_char_boundary(i + 120)];
     let Some(c) = rest.find("content=") else {
         return DEFAULT_SIZE;
     };
@@ -196,6 +196,14 @@ pub async fn render(dir: &Path, id: &str, page: &str, size: (u32, u32)) -> Resul
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn size_hint_survives_wide_characters_after_the_meta() {
+        let src = format!("<meta name=\"relay-size\" content=\"390x844\">{}", "—".repeat(80));
+        assert_eq!(super::size_hint(&src), (390, 844));
+        let src = format!("relay-size{}", "é".repeat(80));
+        assert_eq!(super::size_hint(&src), super::DEFAULT_SIZE);
+    }
+
     use super::*;
 
     #[test]

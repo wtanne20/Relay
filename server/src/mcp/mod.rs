@@ -227,7 +227,7 @@ pub fn exposed_name(server: &str, tool: &str) -> String {
     use sha2::Digest;
     let hash = sha2::Sha256::digest(tool.as_bytes());
     let tag: String = hash.iter().take(3).map(|b| format!("{b:02x}")).collect();
-    format!("{}_{tag}", &full[..57])
+    format!("{}_{tag}", &full[..full.floor_char_boundary(57)])
 }
 
 /// The server a tool name the model used belongs to, going by its prefix.
@@ -369,6 +369,8 @@ mod tests {
         let b = exposed_name("srv", &format!("{long}y"));
         assert_eq!(a.len(), 64);
         assert_ne!(a, b);
+        // A server name with wide characters is cut on a char boundary.
+        assert!(exposed_name(&"—".repeat(30), &long).len() <= 64);
         assert_eq!(server_of("github__create_issue"), Some("github"));
         assert_eq!(server_of("run_command"), None);
         assert_eq!(server_of("git_log"), None);
