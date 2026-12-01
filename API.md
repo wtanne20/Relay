@@ -587,6 +587,12 @@ review request (JSON-schema constrained) compares the result with the user's wor
 worker finished, reported `done`, every check passed and the review said pass. At most 12 workers per message to the
 leader. A brief with command checks asks for approval like `run_command` does.
 
+Edits go back to the chat that did the work: each worker chat is a **step**, and `continue_step: N` in a brief sends it
+to step N's worker chat as its next **round** (it already has the context; its chat is summarized as usual when it gets
+long). `continue_step: 0` starts a new worker on purpose. Without it, a brief that touches a file an earlier step worked
+on (changed, read or checked) is sent back naming that step. The leader's system prompt lists the steps so far with
+their files, so it can route later edits even after its own chat was summarized.
+
 ### `GET /sessions/{id}/delegations`
 
 A leader's steps, oldest first, or for a worker chat the step it belongs to (`parent`).
@@ -597,7 +603,7 @@ A leader's steps, oldest first, or for a worker chat the step it belongs to (`pa
     "brief": { "goal": "…", "files": [], "user_words": ["…"], "constraints": [], "done_when": [{ "kind": "file_exists", "path": "hello.txt" }] },
     "status": "passed", "report": { "status": "done", "changed_files": ["hello.txt"], "summary": "…", "uncertain": [] },
     "checks": [{ "check": "the file hello.txt exists", "passed": true }],
-    "verdict": { "verdict": "pass", "reason": "…" }, "error": null, "created_at": "…", "finished_at": "…" }] }
+    "verdict": { "verdict": "pass", "reason": "…" }, "error": null, "created_at": "…", "finished_at": "…", "step": 1, "round": 1 }] }
 ```
 
 `status` is `queued`, `running`, `checking`, `verifying`, `passed`, `failed` or `stopped`. The leader's WebSocket

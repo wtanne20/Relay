@@ -1264,6 +1264,10 @@ impl AgentManager {
             });
             a.push(leader::definition());
             system.push_str(leader::LEADER_HINT);
+            let sid = session.id.clone();
+            if let Ok(steps) = self.db.call(move |c| leader::list(c, &sid)).await {
+                system.push_str(&leader::steps_summary(&steps));
+            }
         } else if session.kind == leader::KIND_WORKER
             && let Some(a) = tool_defs.as_array_mut()
         {

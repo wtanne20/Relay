@@ -91,11 +91,19 @@ function useDelegations(sessionId: string, running: boolean) {
   return { list, parent, limit };
 }
 
+function latestRounds(all: Delegation[]): Delegation[] {
+  const byStep = new Map<number, Delegation>();
+  for (const d of all) byStep.set(d.step || byStep.size + 1, d);
+  return [...byStep.values()];
+}
+
 /** A task leader's steps: what each worker is doing and how its result checked out. */
 export function LeaderPanel({ sessionId, running }: { sessionId: string; running: boolean }) {
-  const { list, limit } = useDelegations(sessionId, running);
+  const { list: all } = useDelegations(sessionId, running);
   const [open, setOpen] = useState(true);
-  if (!list.length) return null;
+  if (!all.length) return null;
+  // One row per step (worker chat), showing its latest round.
+  const list = latestRounds(all);
   const passed = list.filter((d) => d.status === 'passed').length;
   const failed = list.filter((d) => d.status === 'failed').length;
   const active = list.find(isActive);
@@ -114,18 +122,17 @@ export function LeaderPanel({ sessionId, running }: { sessionId: string; running
         <Text style={[type.titleSmall, styles.headTitle]}>Steps</Text>
         <Text style={[type.bodySmall, styles.headSub]} numberOfLines={1}>
           {parts.join(' · ')}
-          {list.length >= limit ? ` · limit of ${limit} reached` : ''}
         </Text>
         <Icon name={open ? 'chevron-down' : 'chevron-up'} size={20} color={m3.onSurfaceVariant} />
       </Pressable>
       {open ? (
         <ScrollView style={styles.scroll} contentContainerStyle={styles.rows}>
-          {list.map((d, i) => (
-            <StepRow key={d.id} d={d} n={i + 1} />
+          {list.map((d) => (
+            <StepRow key={d.id} d={d} n={d.step} />
           ))}
         </ScrollView>
       ) : active ? (
-        <StepRow d={active} n={list.indexOf(active) + 1} />
+        <StepRow d={active} n={active.step} />
       ) : null}
     </View>
   );
@@ -135,6 +142,7 @@ function StepRow({ d, n }: { d: Delegation; n: number }) {
   const icon = statusIcon(d);
   const checksPassed = d.checks.filter((c) => c.passed).length;
   const facts: string[] = [];
+  if (d.round > 1) facts.push(`round ${d.round}`);
   if (d.checks.length) facts.push(`${checksPassed}/${d.checks.length} checks`);
   else facts.push(`${d.brief.done_when.length} checks`);
   if (d.verdict) facts.push(d.verdict.verdict === 'pass' ? 'review passed' : `review ${d.verdict.verdict}`);
@@ -185,7 +193,9 @@ export function WorkerBanner({ sessionId, running }: { sessionId: string; runnin
     <View style={styles.worker}>
       {icon ? <Icon name={icon.name} size={18} color={icon.color} /> : <Icon name="sitemap-outline" size={18} color={m3.primary} />}
       <View style={styles.rowText}>
-        <Text style={[type.labelLarge, { color: m3.onSurface }]}>A step from the task leader</Text>
+        <Text style={[type.labelLarge, { color: m3.onSurface }]}>
+          Step {parent.step} from the task leader{parent.round > 1 ? ` · round ${parent.round}` : ''}
+        </Text>
         <Text style={[type.bodySmall, { color: m3.onSurfaceVariant }]} numberOfLines={2}>
           {phaseLabel(parent)}
         </Text>

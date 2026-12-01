@@ -146,6 +146,12 @@ pub struct Brief {
     pub constraints: Vec<String>,
     #[serde(default)]
     pub done_when: Vec<Check>,
+    /// An earlier step's number: its worker chat carries on with this work
+    /// (it already knows the files and what it did). 0 starts a new worker
+    /// on purpose; left out, Relay sends the brief back when it touches
+    /// files an earlier step worked on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continue_step: Option<u32>,
 }
 
 /// The delegate tool, as the model sees it. The schema is strict (closed
@@ -186,6 +192,11 @@ pub fn definition() -> Value {
                         "maxItems": MAX_CONSTRAINTS,
                         "items": {"type": "string", "maxLength": MAX_FIELD_CHARS},
                         "description": "Rules the worker must keep, e.g. 'Do not change the public API of parse()'. Empty if none."
+                    },
+                    "continue_step": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "To change, fix or extend what an earlier step did, that step's number (see 'Steps so far'): the same worker chat carries on, with its earlier work in context. 0 to start a new worker on purpose. Leave out for new work."
                     },
                     "done_when": {
                         "type": "array",
@@ -435,7 +446,17 @@ pub struct BriefFile {
 
 /// The first message of a worker chat.
 pub fn worker_prompt(brief: &Brief, files: &[BriefFile], notify_on: bool) -> String {
-    let mut s = String::from("# Your task (from the project's task leader)\n\n");
+    worker_prompt_for(brief, files, notify_on, false)
+}
+
+/// A worker's first message, or (`again`) more work for a worker chat that
+/// did an earlier round of this step.
+pub fn worker_prompt_for(brief: &Brief, files: &[BriefFile], notify_on: bool, again: bool) -> String {
+    let mut s = String::from(if again {
+        "# More work on this step (from the project's task leader)\nThis changes or builds on what you did earlier in this chat. The files below are as they are now; go by them, not by your memory of them.\n\n"
+    } else {
+        "# Your task (from the project's task leader)\n\n"
+    });
     s.push_str(brief.goal.trim());
     s.push_str("\n\n## The user's own words\nThis task comes from what the user said. Their words decide what is right:\n");
     for q in &brief.user_words {
@@ -477,6 +498,7 @@ pub const LEADER_HINT: &str = "\n# You are this project's task leader\n\
 You plan and hand work to workers; you don't do the work yourself. Each worker is a fresh chat that sees only the brief you give it, so your own chat stays short.\n\
 - Split the user's request into small steps with ONE goal each (one function, one file, one fix). Small steps are where workers are most accurate.\n\
 - For each step call delegate. Copy the user's exact sentences into user_words; never reword them. List the existing files the worker needs. Add done_when checks Relay can run, preferring a command that tests the behaviour (a test, a build, running the script).\n\
+- To change, fix or extend work an earlier step did (also when the user comes back later asking for edits), set continue_step to that step's number. The same worker chat carries on with the context it already has, instead of a new chat starting from nothing. Relay sends a brief back when it touches a file an earlier step worked on without saying which.\n\
 - Wait for each result before the next step. Trust what passed Relay's checks and review, not the worker's summary alone. When a step fails, read why, then delegate a smaller or clearer step. Don't send the same brief again.\n\
 - If the request is unclear, ask the user (with notify, or in your reply) before delegating. Don't guess.\n\
 - You can read files to plan, but you can't change them or run commands: workers do that.\n\
@@ -616,6 +638,10 @@ pub struct Delegation {
     pub error: Option<String>,
     pub created_at: String,
     pub finished_at: Option<String>,
+    /// The step this is part of (1-based, one step per worker chat), and
+    /// which round of work in that chat.
+    pub step: usize,
+    pub round: usize,
 }
 
 const SELECT: &str = "SELECT d.id, d.leader_id, d.worker_id, s.title, d.brief, d.status, d.report, d.checks, d.verdict, d.error, d.created_at, d.finished_at
@@ -634,6 +660,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Delegation> {
             user_words: vec![],
             constraints: vec![],
             done_when: vec![],
+            continue_step: None,
         }),
         status: r.get(5)?,
         report: json_of(6)?.and_then(|j| serde_json::from_str(&j).ok()),
@@ -642,22 +669,157 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Delegation> {
         error: r.get(9)?,
         created_at: r.get(10)?,
         finished_at: r.get(11)?,
+        step: 0,
+        round: 0,
     })
 }
 
+/// A leader's delegations, oldest first, numbered by step (one per worker
+/// chat) and round.
 pub fn list(c: &Connection, leader_id: &str) -> Result<Vec<Delegation>> {
     let mut st = c.prepare(&format!("{SELECT} WHERE d.leader_id = ?1 ORDER BY d.created_at, d.rowid"))?;
-    let rows = st.query_map([leader_id], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut rows = st.query_map([leader_id], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    number(&mut rows);
     Ok(rows)
 }
 
-pub fn get(c: &Connection, id: &str) -> Result<Option<Delegation>> {
-    Ok(c.query_row(&format!("{SELECT} WHERE d.id = ?1"), [id], row).optional()?)
+fn number(rows: &mut [Delegation]) {
+    let mut workers: Vec<String> = Vec::new();
+    let mut rounds: Vec<usize> = Vec::new();
+    for d in rows.iter_mut() {
+        let w = d.worker_id.clone().unwrap_or_else(|| d.id.clone());
+        let i = match workers.iter().position(|x| *x == w) {
+            Some(i) => i,
+            None => {
+                workers.push(w);
+                rounds.push(0);
+                workers.len() - 1
+            }
+        };
+        rounds[i] += 1;
+        d.step = i + 1;
+        d.round = rounds[i];
+    }
 }
 
-/// The delegation a worker chat belongs to.
+pub fn get(c: &Connection, id: &str) -> Result<Option<Delegation>> {
+    let leader: Option<String> = c
+        .query_row("SELECT leader_id FROM delegations WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?;
+    let Some(leader) = leader else { return Ok(None) };
+    Ok(list(c, &leader)?.into_iter().find(|d| d.id == id))
+}
+
+/// The latest round of the step a worker chat belongs to.
 pub fn for_worker(c: &Connection, worker_id: &str) -> Result<Option<Delegation>> {
-    Ok(c.query_row(&format!("{SELECT} WHERE d.worker_id = ?1"), [worker_id], row).optional()?)
+    let leader: Option<String> = c
+        .query_row(
+            "SELECT leader_id FROM delegations WHERE worker_id = ?1 LIMIT 1",
+            [worker_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(leader) = leader else { return Ok(None) };
+    Ok(list(c, &leader)?.into_iter().rev().find(|d| d.worker_id.as_deref() == Some(worker_id)))
+}
+
+/// Each step's latest round, by step.
+pub fn latest_rounds(all: &[Delegation]) -> Vec<&Delegation> {
+    let steps = all.iter().map(|d| d.step).max().unwrap_or(0);
+    (1..=steps)
+        .filter_map(|n| all.iter().rev().find(|d| d.step == n))
+        .collect()
+}
+
+/// Files a step worked with: what its rounds changed, read and checked.
+fn step_files(all: &[Delegation], step: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for d in all.iter().filter(|d| d.step == step) {
+        let paths = d
+            .report
+            .iter()
+            .flat_map(|r| r.changed_files.iter().cloned())
+            .chain(d.brief.files.iter().cloned())
+            .chain(d.brief.done_when.iter().filter(|c| !c.path.is_empty()).map(|c| c.path.clone()));
+        for p in paths {
+            let p = norm_path(&p);
+            if !p.is_empty() && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+fn norm_path(p: &str) -> String {
+    p.trim().replace('\\', "/").trim_start_matches("./").to_lowercase()
+}
+
+/// Which worker chat a brief goes to: Ok(Some(step)) carries on in that
+/// step's chat, Ok(None) starts a new one, Err says why the brief is sent
+/// back.
+pub fn route(brief: &Brief, all: &[Delegation]) -> Result<Option<usize>, String> {
+    let steps = all.iter().map(|d| d.step).max().unwrap_or(0);
+    match brief.continue_step {
+        Some(0) => Ok(None),
+        Some(n) => {
+            let n = n as usize;
+            if n > steps {
+                Err(if steps == 0 {
+                    "continue_step: there are no earlier steps yet. Leave it out.".into()
+                } else {
+                    format!("continue_step: there is no step {n}; the steps so far are 1 to {steps}.")
+                })
+            } else {
+                Ok(Some(n))
+            }
+        }
+        None => {
+            let mine: Vec<String> = brief
+                .files
+                .iter()
+                .cloned()
+                .chain(brief.done_when.iter().filter(|c| !c.path.is_empty()).map(|c| c.path.clone()))
+                .map(|p| norm_path(&p))
+                .collect();
+            // The latest step that touched one of these files.
+            for n in (1..=steps).rev() {
+                let theirs = step_files(all, n);
+                if let Some(f) = mine.iter().find(|f| theirs.contains(f)) {
+                    return Err(format!(
+                        "continue_step: step {n} already worked on {f}. To change or extend that work, set continue_step to {n} so the same worker chat carries on (it already has the context). Only if this is separate work, set continue_step to 0."
+                    ));
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// The steps so far, for the leader's system prompt (it may have lost them
+/// to compaction, and needs their numbers to carry on in their chats).
+pub fn steps_summary(all: &[Delegation]) -> String {
+    let latest = latest_rounds(all);
+    if latest.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("\n# Steps so far\nTo change, fix or extend one of these, call delegate with continue_step set to its number: its worker chat carries on with the context it already has. Start a new step only for separate work.\n");
+    let skip = latest.len().saturating_sub(25);
+    for d in latest.into_iter().skip(skip) {
+        let files = step_files(all, d.step);
+        let files = if files.is_empty() {
+            String::new()
+        } else {
+            format!(" | files: {}", files.iter().take(6).cloned().collect::<Vec<_>>().join(", "))
+        };
+        let rounds = if d.round > 1 { format!(", {} rounds", d.round) } else { String::new() };
+        s.push_str(&format!("- Step {} ({}{rounds}): {}{files}\n", d.step, d.status, clip(&d.brief.goal, 120)));
+    }
+    s
+}
+
+fn isactive(status: &str) -> bool {
+    matches!(status, "queued" | "running" | "checking" | "verifying")
 }
 
 fn set_status(c: &Connection, id: &str, status: &str) -> Result<()> {
@@ -808,7 +970,11 @@ impl AgentManager {
         let saved = self
             .db
             .call(move |c| {
-                Ok(c.execute("UPDATE delegations SET report = ?1 WHERE worker_id = ?2", params![json, sid])?)
+                // Only this round's: earlier rounds keep their own reports.
+                Ok(c.execute(
+                    "UPDATE delegations SET report = ?1 WHERE id = (SELECT id FROM delegations WHERE worker_id = ?2 ORDER BY created_at DESC, rowid DESC LIMIT 1)",
+                    params![json, sid],
+                )?)
             })
             .await;
         match saved {
@@ -893,18 +1059,41 @@ impl AgentManager {
             ));
         }
 
+        // Edits to earlier work go back to the worker chat that did it.
+        let lid = session.id.clone();
+        let earlier = self.db.call(move |c| list(c, &lid)).await.unwrap_or_default();
+        let reuse = match route(&brief, &earlier) {
+            Ok(None) => None,
+            Ok(Some(n)) => match latest_rounds(&earlier).into_iter().find(|d| d.step == n) {
+                Some(d) if isactive(&d.status) => {
+                    return err(format!("Brief rejected: step {n} is still running. Wait for its result."));
+                }
+                Some(d) => d.worker_id.clone().map(|w| (n, w)),
+                None => None,
+            },
+            Err(why) => return err(format!("Brief rejected. Fix this and call delegate again:\n- {why}")),
+        };
+
         // A worker chat in the same project, queued like any background task.
         let conf = self.cfg.get();
         let notify_on = conf.agent.tools.enabled(crate::notify::TOOL_NAME);
-        let prompt = worker_prompt(&brief, &files, notify_on);
+        let prompt = worker_prompt_for(&brief, &files, notify_on, reuse.is_some());
         let id = uuid::Uuid::new_v4().to_string();
         let (pid, lid, did) = (project.id.clone(), session.id.clone(), id.clone());
         let title = worker_title(&brief.goal);
         let brief_json = serde_json::to_string(&brief).unwrap_or_default();
+        let reuse_id = reuse.as_ref().map(|(_, w)| w.clone());
         let created = self
             .db
             .call(move |c| {
-                let w = db::create_session_kind(c, &pid, &title, false, KIND_WORKER)?;
+                let w = match reuse_id.as_deref().map(|w| db::get_session(c, w)).transpose()?.flatten() {
+                    Some(w) => {
+                        db::set_session_archived(c, &w.id, false)?;
+                        w
+                    }
+                    None => db::create_session_kind(c, &pid, &title, false, KIND_WORKER)?,
+                };
+                let title = w.title.clone();
                 let item = crate::tasks::enqueue(
                     c,
                     &crate::tasks::NewItem {
@@ -932,7 +1121,7 @@ impl AgentManager {
         if let Some(d) = self.reload(&id).await {
             self.emit_delegation(&d);
         }
-        tracing::info!(leader = %session.id, worker = %worker_id, "delegated");
+        tracing::info!(leader = %session.id, worker = %worker_id, again = reuse.is_some(), "delegated");
 
         // Wait for it while the queue runs it (the leader sits idle, so the
         // GPU still does one thing at a time).
@@ -1022,7 +1211,10 @@ impl AgentManager {
         if let Some(v) = verdict.as_ref().filter(|v| v.verdict != "pass") {
             problems.push(format!("review {}: {}", v.verdict, v.reason));
         }
+        let numbered = self.reload(&id).await;
         let result = json!({
+            "step": numbered.as_ref().map(|d| d.step),
+            "round": numbered.as_ref().map(|d| d.round),
             "result": if passed { "passed" } else { "failed" },
             "worker_chat": worker_title(&brief.goal),
             "checks": checks.iter().map(|c| json!({"check": c.check, "passed": c.passed})).collect::<Vec<_>>(),
@@ -1162,6 +1354,7 @@ mod tests {
                 Check { kind: "command_output_contains".into(), path: String::new(), text: "a.txt".into(), command: "python cli.py --verbose".into() },
                 Check { kind: "file_contains".into(), path: "cli.py".into(), text: "--verbose".into(), command: String::new() },
             ],
+            continue_step: None,
         }
     }
 
@@ -1256,6 +1449,74 @@ mod tests {
         assert!(parse_report("{\"status\":\"done\",\"changed_files\":[\"a\"],\"summary\":\"did it\",\"uncertain\":[]}").is_ok());
         assert!(parse_report("{\"status\":\"great\",\"summary\":\"x\"}").is_err());
         assert!(parse_report("{\"status\":\"done\",\"summary\":\"\"}").is_err());
+    }
+
+    fn done(worker: &str, goal: &str, changed: &[&str]) -> Delegation {
+        let mut b = brief();
+        b.goal = goal.into();
+        b.files = vec![];
+        b.done_when = vec![];
+        Delegation {
+            id: uuid::Uuid::new_v4().to_string(),
+            leader_id: "L".into(),
+            worker_id: Some(worker.into()),
+            worker_title: None,
+            brief: b,
+            status: "passed".into(),
+            report: Some(Report {
+                status: "done".into(),
+                changed_files: changed.iter().map(|s| s.to_string()).collect(),
+                summary: "ok".into(),
+                uncertain: vec![],
+            }),
+            checks: vec![],
+            verdict: None,
+            error: None,
+            created_at: String::new(),
+            finished_at: None,
+            step: 0,
+            round: 0,
+        }
+    }
+
+    #[test]
+    fn edits_go_back_to_the_step_that_did_the_work() {
+        let mut all = vec![
+            done("w1", "Add the parser", &["cli.py"]),
+            done("w2", "Write the README", &["README.md"]),
+            done("w1", "Fix the parser", &["cli.py", "tests/test_cli.py"]),
+        ];
+        number(&mut all);
+        assert_eq!(all.iter().map(|d| (d.step, d.round)).collect::<Vec<_>>(), vec![(1, 1), (2, 1), (1, 2)]);
+        assert_eq!(latest_rounds(&all).len(), 2);
+
+        // Touching cli.py without saying which step: sent back, pointing at step 1.
+        let b = brief();
+        let why = route(&b, &all).unwrap_err();
+        assert!(why.contains("step 1") && why.contains("cli.py"), "{why}");
+        // Carry on in step 1's chat, or start fresh on purpose.
+        let mut b = brief();
+        b.continue_step = Some(1);
+        assert_eq!(route(&b, &all), Ok(Some(1)));
+        b.continue_step = Some(0);
+        assert_eq!(route(&b, &all), Ok(None));
+        b.continue_step = Some(7);
+        assert!(route(&b, &all).unwrap_err().contains("1 to 2"));
+        // New files: a new step.
+        let mut b = brief();
+        b.files = vec!["other.py".into()];
+        b.done_when.retain(|c| c.path.is_empty());
+        assert_eq!(route(&b, &all), Ok(None));
+        // Paths match loosely (case, slashes, ./).
+        let mut b = brief();
+        b.files = vec!["./Tests\\test_cli.py".into()];
+        b.done_when.clear();
+        assert!(route(&b, &all).is_err());
+
+        let summary = steps_summary(&all);
+        assert!(summary.contains("- Step 1 (passed, 2 rounds): Fix the parser | files: cli.py, tests/test_cli.py"), "{summary}");
+        assert!(summary.contains("- Step 2 (passed): Write the README | files: readme.md"), "{summary}");
+        assert!(steps_summary(&[]).is_empty());
     }
 
     #[test]
