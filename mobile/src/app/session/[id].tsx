@@ -52,6 +52,7 @@ import {
   type QueueItem,
   type Session,
 } from '../../lib/types';
+import { useLeaveChat } from '../../lib/nav';
 import { useSessionStream } from '../../lib/useSessionStream';
 import { voiceAvailable } from '../../lib/voice';
 import { setViewing, watchChat } from '../../lib/watch';
@@ -120,6 +121,11 @@ export default function ChatScreen() {
   }, [stream.title]);
 
   const plain = session?.project_id === CHATS_ID;
+  const leave = useLeaveChat(
+    session
+      ? { kind: 'project', id: session.project_id, name: session.project_id === CHATS_ID ? 'Chats' : project?.name ?? '' }
+      : null,
+  );
   const leader = session?.kind === 'leader';
   const here = useHere();
   const where = locationLabel(project?.location, here);
@@ -436,7 +442,7 @@ export default function ChatScreen() {
             icon="arrow-left"
             label="Back"
             color={m3.onSurface}
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+            onPress={leave}
           />
         )}
         <View style={styles.headerText}>
