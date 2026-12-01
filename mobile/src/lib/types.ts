@@ -132,6 +132,52 @@ export interface Session {
   auto_title?: boolean;
   /** Hidden from the lists until restored. */
   archived?: boolean;
+  /** '' for a chat, 'leader' for a project's task leader, 'worker' for a chat it started. */
+  kind?: '' | 'leader' | 'worker';
+}
+
+/** A check Relay runs itself once a worker is done. */
+export interface LeaderCheck {
+  kind: 'file_exists' | 'file_contains' | 'command_succeeds' | 'command_output_contains';
+  path?: string;
+  text?: string;
+  command?: string;
+}
+
+/** What a task leader hands a worker. */
+export interface Brief {
+  goal: string;
+  files: string[];
+  user_words: string[];
+  constraints: string[];
+  done_when: LeaderCheck[];
+}
+
+export type DelegationStatus = 'queued' | 'running' | 'checking' | 'verifying' | 'passed' | 'failed' | 'stopped';
+
+/** One step a task leader handed to a worker chat. */
+export interface Delegation {
+  id: string;
+  leader_id: string;
+  worker_id: string | null;
+  worker_title: string | null;
+  brief: Brief;
+  status: DelegationStatus;
+  report: { status: 'done' | 'partial' | 'blocked'; changed_files: string[]; summary: string; uncertain: string[] } | null;
+  checks: { check: string; passed: boolean; detail?: string }[];
+  verdict: { verdict: 'pass' | 'fail' | 'unverified'; reason: string } | null;
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface Delegations {
+  kind: string;
+  delegations: Delegation[];
+  active: number;
+  /** For a worker chat: the step it belongs to. */
+  parent: Delegation | null;
+  limit: number;
 }
 
 export interface RecentSession extends Session {

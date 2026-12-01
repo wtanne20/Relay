@@ -2,6 +2,7 @@
 //! independent of any connected client, with per-session event broadcast.
 
 pub mod compact;
+pub mod leader;
 pub mod llm;
 pub mod route;
 
@@ -122,6 +123,10 @@ pub enum Event {
     /// list changes; empty once they are all in the chat.
     Steering {
         pending: Vec<String>,
+    },
+    /// A task leader's worker was queued, started, checked or finished.
+    Delegation {
+        delegation: Box<leader::Delegation>,
     },
 }
 
@@ -302,6 +307,10 @@ pub struct AgentManager {
     next_run_id: std::sync::atomic::AtomicU64,
     /// Signalled whenever a task ends (the task queue starts the next one).
     pub finished: tokio::sync::Notify,
+    /// Asks the task queue to look now (a task leader queued a worker).
+    pub queue_poke: tokio::sync::Notify,
+    /// Task leaders waiting for a worker.
+    delegating: Mutex<HashSet<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -345,6 +354,8 @@ impl AgentManager {
             running: Mutex::new(HashMap::new()),
             next_run_id: std::sync::atomic::AtomicU64::new(1),
             finished: tokio::sync::Notify::new(),
+            queue_poke: tokio::sync::Notify::new(),
+            delegating: Mutex::new(HashSet::new()),
         })
     }
 
@@ -835,6 +846,7 @@ impl AgentManager {
             return;
         }
         let item = crate::tasks::NewItem {
+            leader_id: None,
             project_id: session.project_id.clone(),
             session_id: Some(session.id.clone()),
             schedule_id: None,
@@ -1240,6 +1252,24 @@ impl AgentManager {
             a.push(crate::notify::definition());
             system.push_str(crate::notify::HINT);
         }
+        // A task leader reads and delegates; its workers do the rest and
+        // end with a report.
+        if session.kind == leader::KIND_LEADER
+            && let Some(a) = tool_defs.as_array_mut()
+        {
+            a.retain(|d| {
+                d.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| leader::LEADER_TOOLS.contains(&n))
+            });
+            a.push(leader::definition());
+            system.push_str(leader::LEADER_HINT);
+        } else if session.kind == leader::KIND_WORKER
+            && let Some(a) = tool_defs.as_array_mut()
+        {
+            a.push(leader::report_definition());
+            system.push_str(leader::WORKER_HINT);
+        }
         let has_web = tool_defs.as_array().is_some_and(|a| {
             a.iter().any(|d| {
                 d.pointer("/function/name")
@@ -1573,6 +1603,9 @@ impl AgentManager {
                         Some((server, tool)) => {
                             crate::mcp::needs_approval(approval_mode, tool.read_only, server.trusted)
                         }
+                        None if run_call.name == leader::TOOL_NAME => {
+                            leader::needs_approval(approval_mode, &run_call.arguments)
+                        }
                         None => needs_approval(approval_mode, &run_call.name),
                     };
                     if asks {
@@ -1621,9 +1654,11 @@ impl AgentManager {
                     } else if custom.is_none() && mcp_tool.is_none() && call.name == crate::notify::TOOL_NAME {
                         // Only talks to the user, so it never asks first.
                         self.notify_call(session, project, call, cancel).await
+                    } else if custom.is_none() && mcp_tool.is_none() && call.name == leader::REPORT_TOOL {
+                        self.report_call(session, call).await
                     } else if rule_id.is_some() {
                         decision = AuditDecision::Rule;
-                        self.run_call(ctx.as_ref(), device.as_ref(), run_call, mcp_tool.as_ref(), cancel, &conf.agent.search_api_key).await
+                        self.exec_call(session, project, ctx.as_ref(), device.as_ref(), run_call, mcp_tool.as_ref(), approval_mode == ApprovalMode::Never, cancel, &conf.agent.search_api_key).await
                     } else if asks {
                         let via = custom.is_some().then(|| call.name.clone());
                         let from = mcp_tool.as_ref().map(|(server, tool)| McpCallInfo {
@@ -1649,7 +1684,7 @@ impl AgentManager {
                                     decision = AuditDecision::AllowedAll;
                                     approval_mode = ApprovalMode::Never;
                                 }
-                                self.run_call(ctx.as_ref(), device.as_ref(), run_call, mcp_tool.as_ref(), cancel, &conf.agent.search_api_key).await
+                                self.exec_call(session, project, ctx.as_ref(), device.as_ref(), run_call, mcp_tool.as_ref(), approval_mode == ApprovalMode::Never, cancel, &conf.agent.search_api_key).await
                             }
                             None => {
                                 decision = AuditDecision::Stopped;
@@ -1660,7 +1695,7 @@ impl AgentManager {
                             }
                         }
                     } else {
-                        self.run_call(ctx.as_ref(), device.as_ref(), run_call, mcp_tool.as_ref(), cancel, &conf.agent.search_api_key).await
+                        self.exec_call(session, project, ctx.as_ref(), device.as_ref(), run_call, mcp_tool.as_ref(), approval_mode == ApprovalMode::Never, cancel, &conf.agent.search_api_key).await
                     }
                 };
                 self.audit(session, project, call, decision, rule_id, output.is_error).await;
@@ -1699,6 +1734,27 @@ impl AgentManager {
             "stopped after reaching the limit of {} steps",
             conf.agent.max_steps
         )
+    }
+
+    /// Runs a call: a task leader's delegate call, or [`Self::run_call`].
+    #[allow(clippy::too_many_arguments)]
+    async fn exec_call(
+        &self,
+        session: &Session,
+        project: &Project,
+        ctx: Option<&ToolContext>,
+        device: Option<&crate::device::DeviceClient>,
+        call: &db::ToolCall,
+        mcp: Option<&(crate::mcp::McpServerConfig, crate::mcp::ToolInfo)>,
+        allow_all: bool,
+        cancel: &CancellationToken,
+        search_key: &str,
+    ) -> tools::ToolOutput {
+        if mcp.is_none() && call.name == leader::TOOL_NAME {
+            let place = leader::Place { ctx, device };
+            return self.delegate_call(session, project, call, place, allow_all, cancel).await;
+        }
+        self.run_call(ctx, device, call, mcp, cancel, search_key).await
     }
 
     /// Runs a call on its MCP server, or as a built-in tool.

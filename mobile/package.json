@@ -1,6 +1,6 @@
 {
   "name": "relay-mobile",
-  "version": "1.0.19",
+  "version": "1.0.20",
   "main": "expo-router/entry",
   "dependencies": {
     "@expo/dom-webview": "~58.0.2",

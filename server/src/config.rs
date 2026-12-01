@@ -166,6 +166,8 @@ impl ToolToggles {
             "fetch_url" => self.fetch_url,
             "search_documents" | "read_document" => self.search_documents,
             "notify" => self.notify,
+            // A task leader's tools: only offered in leader and worker chats.
+            "delegate" | "report" => true,
             _ => false,
         }
     }

@@ -24,6 +24,8 @@ const TOOL_ICON: Record<string, IconName> = {
   search_documents: 'file-search-outline',
   read_document: 'file-document-outline',
   notify: 'bell-ring-outline',
+  delegate: 'sitemap-outline',
+  report: 'clipboard-check-outline',
 };
 
 export function UserBubble({ message }: { message: Message }) {
@@ -334,6 +336,8 @@ function stepsSummary(calls: ToolCall[]): string {
     'search_documents',
     'read_document',
     'notify',
+    'delegate',
+    'report',
   );
   if (n('web_search')) parts.push(`searched the web ${n('web_search') === 1 ? 'once' : `${n('web_search')} times`}`);
   if (n('fetch_url')) parts.push(`read ${plural(n('fetch_url'), 'page')}`);
@@ -349,6 +353,8 @@ function stepsSummary(calls: ToolCall[]): string {
   if (changed) parts.push(`changed ${plural(changed, 'file')}`);
   if (n('list_dir')) parts.push(`listed ${plural(n('list_dir'), 'folder')}`);
   if (n('notify')) parts.push(`notified you ${n('notify') === 1 ? 'once' : `${n('notify')} times`}`);
+  if (n('delegate')) parts.push(`handed ${plural(n('delegate'), 'step')} to a worker`);
+  if (n('report')) parts.push('reported back to the task leader');
   if (calls.length > known) parts.push(plural(calls.length - known, 'other step'));
   const text = parts.join(' · ') || 'Thought process';
   return text.charAt(0).toUpperCase() + text.slice(1);
