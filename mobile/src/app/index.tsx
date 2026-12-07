@@ -539,7 +539,7 @@ export default function Home() {
 
           <View style={styles.sectionRow}>
             <Text style={[type.titleSmall, styles.section]}>Chats</Text>
-            <Button title="New chat" icon="plus" variant="tonal" onPress={newChat} loading={starting} />
+            <Button title="New chat" icon="plus" variant="text" size="small" onPress={newChat} loading={starting} />
           </View>
           {chats === null && !error ? <ActivityIndicator color={m3.primary} /> : null}
           {chats?.length === 0 ? (
@@ -613,7 +613,7 @@ export default function Home() {
 
           <View style={styles.sectionRow}>
             <Text style={[type.titleSmall, styles.section]}>Projects</Text>
-            <Button title="New project" icon="folder-plus-outline" variant="tonal" onPress={() => setAdding(true)} />
+            <Button title="New project" icon="folder-plus-outline" variant="text" size="small" onPress={() => setAdding(true)} />
           </View>
           {projects?.length === 0 ? (
             <Text style={[type.bodyMedium, styles.empty]}>
@@ -679,7 +679,7 @@ export default function Home() {
 
           <View style={styles.sectionRow}>
             <Text style={[type.titleSmall, styles.section]}>Images</Text>
-            <Button title="New image project" icon="image-plus" variant="tonal" onPress={() => setAddingImages(true)} />
+            <Button title="New image project" icon="image-plus" variant="text" size="small" onPress={() => setAddingImages(true)} />
           </View>
           {imageProjects.length === 0 ? (
             <Text style={[type.bodyMedium, styles.empty]}>
@@ -997,11 +997,11 @@ const styles = StyleSheet.create({
     marginTop: space.lg,
     marginHorizontal: space.xs,
   },
-  section: { color: m3.onSurfaceVariant },
+  section: type.section,
   link: { color: m3.primary },
   moreText: { marginLeft: 36 },
   empty: { color: m3.onSurfaceVariant, marginHorizontal: space.xs },
-  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.xl, overflow: 'hidden' },
+  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.group, overflow: 'hidden' },
   item: {
     flexDirection: 'row',
     alignItems: 'center',

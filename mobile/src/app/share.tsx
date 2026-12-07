@@ -363,7 +363,7 @@ const styles = StyleSheet.create({
   },
   chipOn: { backgroundColor: m3.secondaryContainer, borderColor: m3.secondaryContainer },
   section: { color: m3.onSurfaceVariant, marginTop: space.sm, marginLeft: space.xs },
-  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.lg, overflow: 'hidden' },
+  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.group, overflow: 'hidden' },
   item: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -367,7 +367,7 @@ const styles = StyleSheet.create({
   },
   hover: { backgroundColor: m3.hover },
   section: { color: m3.onSurfaceVariant, marginTop: space.lg, marginBottom: space.sm, marginLeft: space.xs },
-  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.xl, overflow: 'hidden' },
+  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.group, overflow: 'hidden' },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
