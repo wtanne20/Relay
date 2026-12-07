@@ -109,6 +109,21 @@ impl Default for RoutingConfig {
     }
 }
 
+/// What happens to a task leader's worker chats once their step has passed
+/// and the leader has answered.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerCleanup {
+    /// Leave them in the project's chat list.
+    Keep,
+    /// Move them to Archived. Asking the leader for changes to that step
+    /// brings its chat back, with its context.
+    #[default]
+    Archive,
+    /// Delete them for good. Changes to that step start a fresh worker.
+    Delete,
+}
+
 /// When the agent must ask before using a tool.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -188,6 +203,8 @@ pub struct AgentConfig {
     pub tools: ToolToggles,
     /// Brave Search API key for web_search. Empty = DuckDuckGo (no account).
     pub search_api_key: String,
+    /// What a task leader does with worker chats whose step passed.
+    pub finished_workers: WorkerCleanup,
 }
 
 impl Default for AgentConfig {
@@ -200,6 +217,7 @@ impl Default for AgentConfig {
             brief_thinking: true,
             tools: ToolToggles::default(),
             search_api_key: String::new(),
+            finished_workers: WorkerCleanup::default(),
         }
     }
 }

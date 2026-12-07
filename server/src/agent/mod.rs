@@ -1014,6 +1014,10 @@ impl AgentManager {
             tracing::error!("failed to store final status: {e:#}");
         }
         self.requeue_steering(&session).await;
+        // A leader that has answered puts away its finished worker chats.
+        if status == "done" && session.kind == leader::KIND_LEADER {
+            self.tidy_workers(&session.id).await;
+        }
         let done_note = lock(&self.running)
             .remove(&session.id)
             .and_then(|t| lock(&t.done_note).take())

@@ -436,7 +436,11 @@ export interface AgentSettings {
   tools: ToolToggles;
   /** Brave Search API key; empty = DuckDuckGo. */
   search_api_key: string;
+  /** What a task leader does with worker chats whose step passed. */
+  finished_workers?: WorkerCleanup;
 }
+
+export type WorkerCleanup = 'keep' | 'archive' | 'delete';
 
 export interface SamplingSettings {
   temperature: number;
