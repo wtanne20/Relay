@@ -192,15 +192,17 @@ function StepRow({ d, n }: { d: Delegation; n: number }) {
   if (d.report?.changed_files.length) {
     facts.push(d.report.changed_files.length === 1 ? d.report.changed_files[0] : `${d.report.changed_files.length} files`);
   }
+  // A worker chat tidied away after its step passed has no title any more.
+  const chat = d.worker_id && d.worker_title !== null ? d.worker_id : null;
+  if (!chat && d.worker_id) facts.push('chat deleted');
   return (
     <Pressable
-      onPress={() =>
-        d.worker_id && router.push({ pathname: '/session/[id]', params: { id: d.worker_id, title: d.worker_title ?? '' } })
-      }
+      onPress={() => chat && router.push({ pathname: '/session/[id]', params: { id: chat, title: d.worker_title ?? '' } })}
+      disabled={!chat}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: m3.pressed }]}
       accessibilityRole="button"
       accessibilityLabel={`Step ${n}: ${d.brief.goal}. ${phaseLabel(d)}`}
-      accessibilityHint="Opens the worker's chat"
+      accessibilityHint={chat ? "Opens the worker's chat" : undefined}
     >
       <View style={styles.rowIcon}>
         {icon ? <Icon name={icon.name} size={20} color={icon.color} /> : <ActivityIndicator size={16} color={m3.primary} />}
@@ -222,7 +224,7 @@ function StepRow({ d, n }: { d: Delegation; n: number }) {
           {facts.join(' · ')}
         </Text>
       </View>
-      <Icon name="chevron-right" size={18} color={m3.onSurfaceVariant} />
+      {chat ? <Icon name="chevron-right" size={18} color={m3.onSurfaceVariant} /> : null}
     </Pressable>
   );
 }

@@ -34,6 +34,11 @@ export default function SessionsScreen() {
   const [loaded, setLoaded] = useState<string | null>(null);
   const routing = useRouting();
   const [picking, setPicking] = useState(false);
+  /** Chats picked with a long press, to archive or delete together. */
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [acting, setActing] = useState(false);
+  /** Picking chats, even before the first one is ticked. */
+  const [selectMode, setSelectMode] = useState(false);
   const plain = id === CHATS_ID;
 
   useEffect(() => {
@@ -119,8 +124,61 @@ export default function SessionsScreen() {
     }
   };
 
+  const selecting = selectMode || selected.size > 0;
+  const endSelecting = () => {
+    setSelectMode(false);
+    setSelected(new Set());
+  };
+  const toggle = (sid: string) =>
+    setSelected((cur) => {
+      const next = new Set(cur);
+      if (next.has(sid)) next.delete(sid);
+      else next.add(sid);
+      return next;
+    });
+  const all = sessions ?? [];
+  const allPicked = all.length > 0 && all.every((s) => selected.has(s.id));
+  const selectAll = () => setSelected(allPicked ? new Set() : new Set(all.map((s) => s.id)));
+  const count = (n: number) => `${n} chat${n === 1 ? '' : 's'}`;
+  /** Runs `act` on every selected chat, then reports any that failed. */
+  const bulk = async (verb: string, ids: string[], act: (sid: string) => Promise<unknown>) => {
+    setActing(true);
+    const results = await Promise.allSettled(ids.map(act));
+    setActing(false);
+    const failed = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    const gone = new Set(ids.filter((_, i) => results[i].status === 'fulfilled'));
+    endSelecting();
+    setSessions((list) => list?.filter((x) => !gone.has(x.id)) ?? null);
+    emit('chats');
+    load();
+    if (failed.length) {
+      alert(`Could not ${verb} ${failed.length} of them`, describeError(failed[0].reason));
+    }
+  };
+  const archiveSelected = () => bulk('archive', [...selected], (sid) => client.archiveSession(sid, true));
+  const deleteSelected = () => {
+    // A chat that is still working can't be deleted: it is left alone.
+    const ids = all.filter((s) => selected.has(s.id) && s.status !== 'running').map((s) => s.id);
+    const running = selected.size - ids.length;
+    if (!ids.length) {
+      alert('Stop these chats first', 'Chats that are still working can’t be deleted.');
+      return;
+    }
+    alert(
+      `Delete ${count(ids.length)}?`,
+      `Their messages are removed from Relay for good. Files on your PC are not touched.${
+        running ? ` ${count(running)} still working ${running === 1 ? 'is' : 'are'} left alone.` : ''
+      }`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: () => bulk('delete', ids, (sid) => client.deleteSession(sid)) },
+      ],
+    );
+  };
+
   const actions = (s: Session) => {
     alert(s.title, undefined, [
+      { text: 'Select', onPress: () => toggle(s.id) },
       { text: 'Rename', onPress: () => setRenaming(s) },
       {
         text: 'Delete',
@@ -165,6 +223,7 @@ export default function SessionsScreen() {
       <FlatList
         data={sessions ?? []}
         keyExtractor={(s) => s.id}
+        extraData={selected}
         contentContainerStyle={[styles.list, page, { paddingBottom: insets.bottom + 112 }]}
         refreshControl={
           <RefreshControl
@@ -219,7 +278,14 @@ export default function SessionsScreen() {
               </View>
             ) : null}
             {sessions && sessions.length > 0 ? (
-              <Text style={[type.titleSmall, styles.section]}>Recent chats</Text>
+              <View style={styles.sectionRow}>
+                <Text style={[type.titleSmall, styles.section, styles.grow]}>Recent chats</Text>
+                {selecting ? (
+                  <Button title={allPicked ? 'Select none' : 'Select all'} variant="text" onPress={selectAll} />
+                ) : (
+                  <Button title="Select" variant="text" onPress={() => setSelectMode(true)} />
+                )}
+              </View>
             ) : null}
           </View>
         }
@@ -253,18 +319,30 @@ export default function SessionsScreen() {
             : item.status === 'error' && item.error
               ? item.error
               : relativeTime(item.updated_at);
+          const picked = selected.has(item.id);
           return (
             <View style={[styles.itemWrap, first && styles.itemFirst, last && styles.itemLast]}>
-              <View style={styles.rowOuter}>
+              <View style={[styles.rowOuter, picked && styles.picked]}>
                 <Pressable
-                  onPress={() => router.push({ pathname: '/session/[id]', params: { id: item.id, title: item.title } })}
-                  onLongPress={() => actions(item)}
+                  onPress={() =>
+                    selecting
+                      ? toggle(item.id)
+                      : router.push({ pathname: '/session/[id]', params: { id: item.id, title: item.title } })
+                  }
+                  onLongPress={() => toggle(item.id)}
                   style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-                  accessibilityRole="button"
+                  accessibilityRole={selecting ? 'checkbox' : 'button'}
+                  accessibilityState={selecting ? { checked: picked } : undefined}
                   accessibilityLabel={item.title}
-                  accessibilityHint="Opens the chat. Long press to rename or delete."
+                  accessibilityHint={selecting ? undefined : 'Opens the chat. Press and hold to select.'}
                 >
-                  {item.kind ? (
+                  {selecting ? (
+                    <Icon
+                      name={picked ? 'check-circle' : 'circle-outline'}
+                      size={20}
+                      color={picked ? m3.primary : m3.onSurfaceVariant}
+                    />
+                  ) : item.kind ? (
                     <Icon
                       name={item.kind === 'leader' ? 'sitemap-outline' : 'subdirectory-arrow-right'}
                       size={18}
@@ -282,23 +360,37 @@ export default function SessionsScreen() {
                   {working ? <Spinner size={18} /> : null}
                   {item.status !== 'idle' && !working ? <StatusBadge status={item.status} /> : null}
                 </Pressable>
-                <IconButton
-                  icon="dots-vertical"
-                  label={`More actions for ${item.title}`}
-                  onPress={() => actions(item)}
-                />
+                {selecting ? null : (
+                  <IconButton
+                    icon="dots-vertical"
+                    label={`More actions for ${item.title}`}
+                    onPress={() => actions(item)}
+                  />
+                )}
               </View>
               {!last ? <View style={styles.divider} /> : null}
             </View>
           );
         }}
       />
-      <Fab
-        icon={creating ? 'timer-sand' : 'pencil-outline'}
-        label="New chat"
-        onPress={creating ? () => undefined : newSession}
-        style={[styles.fab, { bottom: insets.bottom + space.lg }]}
-      />
+      {selecting ? (
+        <View style={[styles.selectBar, { bottom: insets.bottom + space.lg }]}>
+          <IconButton icon="close" label="Cancel selection" onPress={endSelecting} />
+          <Text style={[type.titleSmall, styles.grow]} numberOfLines={1}>
+            {selected.size} selected
+          </Text>
+          {acting ? <ActivityIndicator color={m3.primary} /> : null}
+          <IconButton icon="archive-outline" label="Archive" onPress={archiveSelected} disabled={acting || !selected.size} />
+          <IconButton icon="delete-outline" label="Delete" onPress={deleteSelected} disabled={acting || !selected.size} />
+        </View>
+      ) : (
+        <Fab
+          icon={creating ? 'timer-sand' : 'pencil-outline'}
+          label="New chat"
+          onPress={creating ? () => undefined : newSession}
+          style={[styles.fab, { bottom: insets.bottom + space.lg }]}
+        />
+      )}
       <ModelSheet
         visible={picking}
         onClose={() => setPicking(false)}
@@ -382,6 +474,31 @@ const styles = StyleSheet.create({
   grow: { flex: 1, minWidth: 0 },
   list: { paddingHorizontal: space.lg, paddingTop: space.sm },
   section: { color: m3.onSurfaceVariant, marginBottom: space.sm, marginLeft: space.xs, marginTop: space.sm },
+  sectionRow: { flexDirection: 'row', alignItems: 'center' },
+  picked: { backgroundColor: m3.secondaryContainer },
+  selectBar: {
+    position: 'absolute',
+    left: space.lg,
+    right: space.lg,
+    alignSelf: 'center',
+    maxWidth: 720,
+    marginHorizontal: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    paddingLeft: space.xs,
+    paddingRight: space.md,
+    minHeight: 60,
+    borderRadius: radius.xl,
+    backgroundColor: m3.surfaceContainerHighest,
+    borderWidth: 1,
+    borderColor: m3.outlineVariant,
+    shadowColor: '#000',
+    shadowOpacity: 0.4,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 6,
+  },
   itemWrap: { backgroundColor: m3.surfaceContainerLow, overflow: 'hidden' },
   itemFirst: { borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl, paddingTop: space.xs },
   itemLast: { borderBottomLeftRadius: radius.xl, borderBottomRightRadius: radius.xl, paddingBottom: space.xs },

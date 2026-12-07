@@ -877,6 +877,34 @@ pub fn steps_summary(all: &[Delegation]) -> String {
     s
 }
 
+/// Worker chats a leader can tidy away: each step whose latest round
+/// passed, when its chat still exists, is in the list (not archived yet)
+/// and has nothing running or waiting in the task queue. Failed and
+/// stopped steps stay, so the user can see what went wrong.
+pub fn finished_workers(c: &Connection, leader_id: &str) -> Result<Vec<String>> {
+    let all = list(c, leader_id)?;
+    let mut out = Vec::new();
+    for d in latest_rounds(&all) {
+        let Some(w) = d.worker_id.as_deref() else { continue };
+        if d.status != "passed" || out.iter().any(|x: &String| x == w) {
+            continue;
+        }
+        let Some(s) = db::get_session(c, w)? else { continue };
+        if s.archived || s.status == "running" {
+            continue;
+        }
+        let waiting: i64 = c.query_row(
+            "SELECT COUNT(*) FROM queue WHERE session_id = ?1 AND status IN ('queued', 'running')",
+            [w],
+            |r| r.get(0),
+        )?;
+        if waiting == 0 {
+            out.push(w.to_string());
+        }
+    }
+    Ok(out)
+}
+
 fn isactive(status: &str) -> bool {
     matches!(status, "queued" | "running" | "checking" | "verifying")
 }
@@ -1136,7 +1164,10 @@ impl AgentManager {
         // A worker chat in the same project, queued like any background task.
         let conf = self.cfg.get();
         let notify_on = conf.agent.tools.enabled(crate::notify::TOOL_NAME);
-        let prompt = worker_prompt_for(&brief, &files, notify_on, reuse.is_some());
+        // A step's chat may have been tidied away (deleted): a fresh worker
+        // then gets the brief as new work.
+        let prompt_again = worker_prompt_for(&brief, &files, notify_on, true);
+        let prompt_new = worker_prompt_for(&brief, &files, notify_on, false);
         let id = uuid::Uuid::new_v4().to_string();
         let (pid, lid, did) = (project.id.clone(), session.id.clone(), id.clone());
         let title = worker_title(&brief.goal);
@@ -1145,12 +1176,12 @@ impl AgentManager {
         let created = self
             .db
             .call(move |c| {
-                let w = match reuse_id.as_deref().map(|w| db::get_session(c, w)).transpose()?.flatten() {
+                let (w, prompt) = match reuse_id.as_deref().map(|w| db::get_session(c, w)).transpose()?.flatten() {
                     Some(w) => {
                         db::set_session_archived(c, &w.id, false)?;
-                        w
+                        (w, prompt_again)
                     }
-                    None => db::create_session_kind(c, &pid, &title, false, KIND_WORKER)?,
+                    None => (db::create_session_kind(c, &pid, &title, false, KIND_WORKER)?, prompt_new),
                 };
                 let title = w.title.clone();
                 let item = crate::tasks::enqueue(
@@ -1330,6 +1361,50 @@ impl AgentManager {
                     return None;
                 }
                 _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+            }
+        }
+    }
+
+    /// Once a leader has answered, puts away the chats of its passed steps
+    /// as the settings say (archive or delete), so a project doesn't fill
+    /// up with worker chats.
+    pub(super) async fn tidy_workers(&self, leader_id: &str) {
+        let mode = self.cfg.get().agent.finished_workers;
+        if mode == crate::config::WorkerCleanup::Keep {
+            return;
+        }
+        let lid = leader_id.to_string();
+        let done = self
+            .db
+            .call(move |c| finished_workers(c, &lid))
+            .await;
+        let ids = match done {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::error!(leader = %leader_id, "could not list finished workers: {e:#}");
+                return;
+            }
+        };
+        for id in ids {
+            if self.is_running(&id) {
+                continue;
+            }
+            let w = id.clone();
+            let res = self
+                .db
+                .call(move |c| match mode {
+                    crate::config::WorkerCleanup::Delete => db::delete_session(c, &w),
+                    _ => db::set_session_archived(c, &w, true),
+                })
+                .await;
+            match res {
+                Ok(_) => {
+                    if mode == crate::config::WorkerCleanup::Delete {
+                        self.forget(&id);
+                    }
+                    tracing::info!(leader = %leader_id, worker = %id, ?mode, "tidied a finished worker chat");
+                }
+                Err(e) => tracing::error!(worker = %id, "could not tidy a worker chat: {e:#}"),
             }
         }
     }

@@ -11,7 +11,14 @@ import { describeError } from '../lib/api';
 import { usePageStyle } from '../lib/layout';
 import { useConnection } from '../lib/connection';
 import { basename } from '../lib/format';
-import type { AgentSettings, ApprovalMode, Settings, SettingsResponse, SkillInfo } from '../lib/types';
+import type {
+  AgentSettings,
+  ApprovalMode,
+  Settings,
+  SettingsResponse,
+  SkillInfo,
+  WorkerCleanup,
+} from '../lib/types';
 
 const APPROVAL_OPTIONS: { value: ApprovalMode; label: string }[] = [
   { value: 'never', label: 'Never' },
@@ -38,6 +45,19 @@ const THINKING_HINT: Record<ThinkingMode, string> = {
 };
 const thinkingMode = (a: AgentSettings): ThinkingMode =>
   !a.thinking ? 'off' : a.brief_thinking === false ? 'full' : 'brief';
+
+const CLEANUP_OPTIONS: { value: WorkerCleanup; label: string }[] = [
+  { value: 'keep', label: 'Keep' },
+  { value: 'archive', label: 'Archive' },
+  { value: 'delete', label: 'Delete' },
+];
+const CLEANUP_HINT: Record<WorkerCleanup, string> = {
+  keep: "A task leader's worker chats stay in the project's list.",
+  archive:
+    'When a task leader answers, the worker chats of steps that passed move to Archived. Asking for changes to a step brings its chat back.',
+  delete:
+    'When a task leader answers, the worker chats of steps that passed are deleted. Failed steps are kept so you can see why.',
+};
 
 /** Choices for unloading an unused model; 0 keeps it loaded. */
 const UNLOAD_MINUTES = [0, 5, 15, 30, 60];
@@ -208,6 +228,14 @@ export default function AgentSettingsScreen() {
             value={thinkingMode(a)}
             options={THINKING_OPTIONS}
             onChange={(v) => set('agent', { thinking: v !== 'off', brief_thinking: v !== 'full' })}
+          />
+          <Segmented
+            label="Finished worker chats"
+            icon="broom"
+            hint={CLEANUP_HINT[a.finished_workers ?? 'archive']}
+            value={a.finished_workers ?? 'archive'}
+            options={CLEANUP_OPTIONS}
+            onChange={(v) => set('agent', { finished_workers: v })}
           />
           <NumberRow
             label="Max steps per prompt"

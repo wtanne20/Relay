@@ -2923,6 +2923,10 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
     assert_eq!(out["review"]["verdict"], "pass", "{out}");
     ws.until_status(&["done", "error", "stopped"]).await;
     assert_eq!(std::fs::read_to_string(dir.join("hello.txt")).expect("written"), "hi");
+    // Once the leader answered, the passed step's chat was archived (the
+    // default), so only the leader is left in the project's list.
+    let chats = h.get(&format!("/projects/{pid}/sessions")).await;
+    assert_eq!(chats["sessions"].as_array().map(Vec::len), Some(1), "{chats}");
 
     let d = h.get(&format!("/sessions/{lid}/delegations")).await;
     let list = d["delegations"].as_array().expect("list");
@@ -2933,6 +2937,7 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
     // The worker chat is a worker, got the real file and the user's words.
     let w = h.get(&format!("/sessions/{wid}")).await;
     assert_eq!(w["session"]["kind"], "worker");
+    assert_eq!(w["session"]["archived"], true, "{w}");
     let first = h.get(&format!("/sessions/{wid}/messages")).await["messages"][0]["content"]
         .as_str()
         .unwrap_or("")
@@ -3011,6 +3016,53 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
     // No third chat: the project has the leader, the worker and nothing else.
     let chats = h.get(&format!("/projects/{pid}/sessions")).await;
     assert_eq!(chats["sessions"].as_array().map(Vec::len), Some(2), "{chats}");
+
+    // Set to delete: a step that passes has its chat deleted once the leader
+    // answers. Its rounds stay in the leader's list, without a chat.
+    let (st, v) = h
+        .req(reqwest::Method::PATCH, "/settings", Some(json!({"agent": {"finished_workers": "delete"}})))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let passing = json!({
+        "goal": "Create hello.txt in the project folder containing the word hi.",
+        "files": [],
+        "user_words": ["make hello.txt say hi"],
+        "constraints": [],
+        "done_when": [{"kind": "file_contains", "path": "hello.txt", "text": "hi"}],
+        "continue_step": 1
+    });
+    let (st, _) = prompt(format!("tool:delegate {passing}")).await;
+    assert_eq!(st, 202);
+    let finished = loop {
+        let ev = ws.until_type("delegation").await;
+        if matches!(ev["delegation"]["status"].as_str(), Some("passed" | "failed" | "stopped")) {
+            break ev;
+        }
+    };
+    assert_eq!(finished["delegation"]["status"], "passed", "{finished}");
+    ws.until_status(&["done", "error", "stopped"]).await;
+    let (st, _) = h.req(reqwest::Method::GET, &format!("/sessions/{wid}"), None).await;
+    assert_eq!(st, 404, "the worker chat is deleted");
+    let chats = h.get(&format!("/projects/{pid}/sessions")).await;
+    assert_eq!(chats["sessions"].as_array().map(Vec::len), Some(1), "{chats}");
+    let d = h.get(&format!("/sessions/{lid}/delegations")).await;
+    let list = d["delegations"].as_array().expect("list");
+    assert_eq!(list.len(), 3, "{d}");
+    assert!(list[2]["worker_title"].is_null(), "{d}");
+    // More work on that step starts a fresh worker, briefed as new work.
+    let (st, _) = prompt(format!("tool:delegate {passing}")).await;
+    assert_eq!(st, 202);
+    loop {
+        let ev = ws.until_type("delegation").await;
+        if matches!(ev["delegation"]["status"].as_str(), Some("passed" | "failed" | "stopped")) {
+            break;
+        }
+    }
+    ws.until_status(&["done", "error", "stopped"]).await;
+    let d = h.get(&format!("/sessions/{lid}/delegations")).await;
+    let fresh = d["delegations"][3]["worker_id"].as_str().expect("worker").to_string();
+    assert_ne!(fresh, wid);
+    assert_eq!(d["delegations"][3]["status"], "passed", "{d}");
 
     // Only leaders delegate, and report only works in a worker chat.
     let (_, v) = h.post(&format!("/projects/{pid}/sessions"), json!({})).await;
