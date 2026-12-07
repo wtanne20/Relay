@@ -222,7 +222,7 @@ const styles = StyleSheet.create({
   },
   chipOn: { backgroundColor: m3.secondaryContainer, borderColor: m3.secondaryContainer },
   empty: { alignItems: 'center', gap: space.sm, padding: space.xl },
-  group: { backgroundColor: m3.surfaceContainer, borderRadius: radius.lg, overflow: 'hidden' },
+  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.group, overflow: 'hidden' },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: m3.outlineVariant, marginLeft: 52 },
   row: { flexDirection: 'row', gap: space.lg, paddingHorizontal: space.lg, paddingVertical: space.md },
   hover: { backgroundColor: m3.hover },

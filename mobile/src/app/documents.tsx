@@ -386,7 +386,7 @@ const styles = StyleSheet.create({
   muted: { color: m3.onSurfaceVariant },
   grow: { flex: 1, minWidth: 0 },
   pad: { padding: space.lg },
-  card: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.lg, overflow: 'hidden' },
+  card: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.group, overflow: 'hidden' },
   folder: {
     flexDirection: 'row',
     alignItems: 'center',

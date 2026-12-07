@@ -220,7 +220,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1, backgroundColor: m3.surface },
   grow: { flex: 1, minWidth: 0 },
   center: { textAlign: 'center' },
-  content: { padding: space.xl, paddingBottom: 48 },
+  content: { padding: space.xl, paddingBottom: 48, width: '100%', maxWidth: 640, alignSelf: 'center' },
   hero: { alignItems: 'center', gap: space.md, marginBottom: space.xl },
   logo: { marginBottom: space.sm },
   lead: { color: m3.onSurfaceVariant, textAlign: 'center', maxWidth: 360 },

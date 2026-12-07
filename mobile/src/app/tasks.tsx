@@ -280,7 +280,7 @@ export default function TasksScreen() {
 
         <View style={styles.sectionRow}>
           <Text style={[type.titleSmall, styles.section]}>Queue</Text>
-          <Button title="Add to queue" icon="tray-plus" variant="tonal" onPress={() => setQueueing(true)} />
+          <Button title="Add to queue" icon="tray-plus" variant="text" size="small" onPress={() => setQueueing(true)} />
         </View>
         {items === null && !error ? <ActivityIndicator color={m3.primary} /> : null}
         {items && active.length === 0 ? (
@@ -298,6 +298,7 @@ export default function TasksScreen() {
               <Button
                 title="Clear"
                 variant="text"
+                size="small"
                 onPress={() => run('clear', () => client.clearFinishedTasks())}
                 loading={busy === 'clear'}
               />
@@ -308,7 +309,7 @@ export default function TasksScreen() {
 
         <View style={styles.sectionRow}>
           <Text style={[type.titleSmall, styles.section]}>Scheduled</Text>
-          <Button title="New" icon="calendar-plus" variant="tonal" onPress={() => setEditing('new')} />
+          <Button title="New schedule" icon="calendar-plus" variant="text" size="small" onPress={() => setEditing('new')} />
         </View>
         {schedules?.length === 0 ? (
           <Text style={[type.bodyMedium, styles.empty]}>
@@ -349,9 +350,9 @@ const styles = StyleSheet.create({
     marginTop: space.sm,
     minHeight: 40,
   },
-  section: { color: m3.onSurfaceVariant, marginLeft: space.xs },
+  section: { ...type.section, marginLeft: space.xs },
   empty: { paddingHorizontal: space.xs },
-  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.lg, overflow: 'hidden' },
+  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.group, overflow: 'hidden' },
   divider: { height: 1, backgroundColor: m3.outlineVariant, marginLeft: 56 },
   row: { flexDirection: 'row', alignItems: 'center', paddingRight: space.sm },
   item: {

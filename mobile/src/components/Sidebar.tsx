@@ -178,7 +178,7 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
 
       <ScrollView style={styles.grow} contentContainerStyle={styles.list}>
         <View style={styles.sectionRow}>
-          <Text style={[type.labelMedium, styles.section]}>CHATS</Text>
+          <Text style={styles.section}>Chats</Text>
         </View>
         {plain.length === 0 ? <Text style={[type.bodySmall, styles.noChats]}>No chats yet</Text> : null}
         {plain.slice(0, CHATS_SHOWN).map((s) => (
@@ -202,7 +202,7 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
         ) : null}
 
         <View style={styles.sectionRow}>
-          <Text style={[type.labelMedium, styles.section]}>PROJECTS</Text>
+          <Text style={styles.section}>Projects</Text>
           <IconButton icon="folder-plus-outline" label="Add project" onPress={() => setAdding(true)} size={18} />
         </View>
         {projects === null ? <ActivityIndicator color={m3.primary} style={{ marginTop: space.lg }} /> : null}
@@ -258,7 +258,7 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
         })}
 
         <View style={styles.sectionRow}>
-          <Text style={[type.labelMedium, styles.section]}>IMAGES</Text>
+          <Text style={styles.section}>Images</Text>
           <IconButton icon="image-plus" label="New image project" onPress={() => setAddingImages(true)} size={18} />
         </View>
         {imageProjects.length === 0 ? (
@@ -506,7 +506,7 @@ const styles = StyleSheet.create({
     marginTop: space.lg,
     paddingLeft: space.md,
   },
-  section: { color: m3.onSurfaceVariant, letterSpacing: 1 },
+  section: { ...type.section, fontSize: 13 },
   list: { paddingBottom: space.lg },
   homeRow: { marginTop: space.sm },
   brainRow: { marginTop: space.md },

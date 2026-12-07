@@ -64,10 +64,13 @@ export function Button({
   loading,
   style,
   accessibilityLabel,
+  size = 'regular',
 }: {
   title: string;
   onPress: () => void;
   variant?: Variant;
+  /** `small`: a compact button for section headers and toolbars. */
+  size?: 'regular' | 'small';
   icon?: IconName;
   disabled?: boolean;
   loading?: boolean;
@@ -100,9 +103,10 @@ export function Button({
       disabled={off}
       style={({ pressed }) => [
         styles.button,
+        size === 'small' && styles.buttonSmall,
         { backgroundColor: bg },
         v === 'outlined' && styles.buttonOutlined,
-        v === 'text' && styles.buttonText,
+        v === 'text' && (size === 'small' ? styles.buttonTextSmall : styles.buttonText),
         off && v !== 'text' && v !== 'outlined' && styles.buttonDisabled,
         pressed && styles.pressedOverlay,
         style,
@@ -112,7 +116,7 @@ export function Button({
         <ActivityIndicator color={fg} />
       ) : (
         <>
-          {icon ? <Icon name={icon} size={18} color={off ? m3.outline : fg} /> : null}
+          {icon ? <Icon name={icon} size={size === 'small' ? 16 : 18} color={off ? m3.outline : fg} /> : null}
           <Text
             style={[type.labelLarge, { color: off && v !== 'filled' ? m3.outline : off ? m3.onSurfaceVariant : fg }]}
           >
@@ -385,6 +389,8 @@ const styles = StyleSheet.create({
   },
   buttonOutlined: { borderWidth: 1, borderColor: m3.outline },
   buttonText: { paddingHorizontal: space.md },
+  buttonSmall: { minHeight: 36, paddingHorizontal: space.lg, gap: 6 },
+  buttonTextSmall: { paddingHorizontal: space.sm },
   buttonDisabled: { backgroundColor: m3.disabled },
   pressedOverlay: { opacity: 0.85 },
   iconButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
@@ -444,7 +450,7 @@ const styles = StyleSheet.create({
     paddingRight: space.md,
   },
   dot: { width: 10, height: 10, borderRadius: 5 },
-  card: { backgroundColor: m3.surfaceContainer, borderRadius: radius.xl, padding: space.lg },
+  card: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.group, padding: space.lg },
   empty: { alignItems: 'center', paddingHorizontal: space.xl, paddingVertical: 48, gap: space.md },
   emptyIcon: {
     width: 72,

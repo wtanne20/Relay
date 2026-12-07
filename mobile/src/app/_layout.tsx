@@ -167,6 +167,8 @@ function Shell({ children }: { children: React.ReactNode }) {
 export default function RootLayout() {
   // A new accent colour remounts the app so every screen picks it up.
   const accentId = useSyncExternalStore(onAccentChange, accent, accent);
+  // On desktop, page headers match the chat header: a quieter title over a hairline.
+  const wide = useWide();
   return (
     <SafeAreaProvider>
       <ConnectionProvider>
@@ -179,9 +181,9 @@ export default function RootLayout() {
             <Stack
               screenOptions={{
                 headerStyle: { backgroundColor: m3.surface },
-                headerShadowVisible: false,
+                headerShadowVisible: wide,
                 headerTintColor: m3.onSurface,
-                headerTitleStyle: { fontSize: 20, fontWeight: '400' },
+                headerTitleStyle: wide ? { fontSize: 17, fontWeight: '500' } : { fontSize: 20, fontWeight: '400' },
                 contentStyle: { backgroundColor: m3.surface },
                 headerBackButtonDisplayMode: 'minimal',
                 animation: Platform.OS === 'web' ? 'none' : 'slide_from_right',
