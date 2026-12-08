@@ -311,6 +311,9 @@ pub struct AgentManager {
     pub queue_poke: tokio::sync::Notify,
     /// Task leaders waiting for a worker.
     delegating: Mutex<HashSet<String>>,
+    /// Per chat, the newest tool result whose output is cleared from the
+    /// prompt (see `compact::clear_results`).
+    cleared: Mutex<HashMap<String, i64>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -356,6 +359,7 @@ impl AgentManager {
             finished: tokio::sync::Notify::new(),
             queue_poke: tokio::sync::Notify::new(),
             delegating: Mutex::new(HashSet::new()),
+            cleared: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1333,6 +1337,8 @@ impl AgentManager {
 
             let sid = session.id.clone();
             let mut history = self.db.call(move |c| db::all_messages(c, &sid)).await?;
+            let mut cleared = self.cleared_upto(&session.id);
+            compact::clear_results(&mut history, cleared);
             self.load_pictures(&history, &mut pictures).await;
             let mut body = request_body(&conf, &system, &history, &tool_defs, &pictures);
             let mut bytes = compact::prompt_bytes(&body);
@@ -1344,8 +1350,30 @@ impl AgentManager {
                 reply_reserve(ctx_tokens)
             };
             let room = ctx_tokens.saturating_sub(reserve) as f64;
-            if bytes as f64 * tokens_per_byte > room * compact::TRIGGER {
-                let keep = (ctx_tokens as f64 * compact::KEEP / tokens_per_byte) as usize;
+            let fixed_tokens = compact::fixed_bytes(&system, &tool_defs) as f64 * tokens_per_byte;
+            let mut summarize = bytes as f64 * tokens_per_byte > room * compact::TRIGGER;
+            if summarize {
+                // First the cheap way: shorten older tool results, which
+                // needs no call to the model. Enough when it frees a good
+                // share of the room; otherwise summarize as well.
+                let (_, rest) = compact::view(&history);
+                if let Some(upto) = compact::clear_point(&rest).filter(|u| *u > cleared) {
+                    cleared = upto;
+                    lock(&self.cleared).insert(session.id.clone(), upto);
+                    compact::clear_results(&mut history, upto);
+                    let before = bytes;
+                    body = request_body(&conf, &system, &history, &tool_defs, &pictures);
+                    bytes = compact::prompt_bytes(&body);
+                    tracing::info!(
+                        session = %session.id,
+                        saved_tokens = (before.saturating_sub(bytes) as f64 * tokens_per_byte) as u64,
+                        "cleared older tool results from the prompt"
+                    );
+                    summarize = bytes as f64 * tokens_per_byte > room * compact::AFTER_CLEARING;
+                }
+            }
+            if summarize {
+                let keep = (compact::keep_tokens(ctx_tokens, room, fixed_tokens) / tokens_per_byte) as usize;
                 if self
                     .compact(
                         &session.id,
@@ -1353,12 +1381,14 @@ impl AgentManager {
                         ctx_tokens,
                         tokens_per_byte,
                         keep,
+                        cleared,
                         cancel,
                     )
                     .await?
                 {
                     let sid = session.id.clone();
                     history = self.db.call(move |c| db::all_messages(c, &sid)).await?;
+                    compact::clear_results(&mut history, cleared);
                     body = request_body(&conf, &system, &history, &tool_defs, &pictures);
                     bytes = compact::prompt_bytes(&body);
                 }
@@ -1426,6 +1456,7 @@ impl AgentManager {
                             ctx_tokens,
                             tokens_per_byte,
                             keep,
+                            cleared,
                             cancel,
                         )
                         .await?
@@ -1498,6 +1529,16 @@ impl AgentManager {
                     tokens: turn.gen_tokens,
                     tokens_per_sec: turn.gen_per_sec.map(|v| (v * 10.0).round() / 10.0),
                     prompt_per_sec: turn.prompt_per_sec.map(|v| v.round()),
+                    context: Some(db::ContextUse {
+                        used: turn
+                            .prompt_tokens
+                            .filter(|n| *n > 0)
+                            .unwrap_or((bytes as f64 * tokens_per_byte) as u64),
+                        size: ctx_tokens,
+                        summarize_at: (room * compact::TRIGGER) as u64,
+                        fixed: fixed_tokens as u64,
+                        summarized: compact::view(&history).0.is_some(),
+                    }),
                 }),
                 ..Default::default()
             };
@@ -2073,8 +2114,15 @@ impl AgentManager {
         Some(title)
     }
 
-    /// Folds older messages into a summary so the rest fits in `keep_bytes`.
+    /// The newest tool result cleared from a chat's prompt so far.
+    fn cleared_upto(&self, session_id: &str) -> i64 {
+        lock(&self.cleared).get(session_id).copied().unwrap_or(i64::MIN)
+    }
+
+    /// Folds older messages into a summary so the rest fits in `keep_bytes`
+    /// (tool results up to `cleared` count at their cleared size).
     /// Ok(false) when there's nothing left that can be summarized.
+    #[allow(clippy::too_many_arguments)]
     async fn compact(
         &self,
         session_id: &str,
@@ -2082,10 +2130,12 @@ impl AgentManager {
         ctx_tokens: u64,
         tokens_per_byte: f64,
         keep_bytes: usize,
+        cleared: i64,
         cancel: &CancellationToken,
     ) -> Result<bool> {
         let sid = session_id.to_string();
-        let history = self.db.call(move |c| db::all_messages(c, &sid)).await?;
+        let mut history = self.db.call(move |c| db::all_messages(c, &sid)).await?;
+        compact::clear_results(&mut history, cleared);
         let (previous, rest) = compact::view(&history);
         let Some(cut) = compact::choose_cut(&rest, keep_bytes) else {
             return Ok(false);

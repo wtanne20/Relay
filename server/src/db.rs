@@ -135,6 +135,27 @@ pub struct ReplyStats {
     /// Prompt reading speed, tokens per second.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub prompt_per_sec: Option<f64>,
+    /// How full the model's context was for this reply.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub context: Option<ContextUse>,
+}
+
+/// How much of the model's context a reply's prompt took, for the chat's
+/// context meter.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextUse {
+    /// Tokens in the prompt the model read.
+    pub used: u64,
+    /// The context size.
+    pub size: u64,
+    /// Prompt size at which older messages get summarized.
+    pub summarize_at: u64,
+    /// About how much of the prompt is the system prompt and tool list,
+    /// which every step sends.
+    pub fixed: u64,
+    /// Older messages are already summarized.
+    #[serde(default)]
+    pub summarized: bool,
 }
 
 #[derive(Debug, Default, Clone)]
