@@ -370,6 +370,13 @@ pub async fn download_llama_server(
     // The folder name includes the architecture so a fresh download never mixes
     // with an older, broken one.
     let dest = data_dir.join("llama.cpp").join(format!("{tag}-x64"));
+    // Already have this release (an update found nothing newer): use it.
+    if let Some(exe) = find_file(&dest, LLAMA_SERVER_EXE, 3)
+        && !has_foreign_dlls(&dest)
+    {
+        progress(format!("llama.cpp {tag} is already installed"), Some(1.0));
+        return Ok(exe);
+    }
     let downloads = data_dir.join("downloads");
     tokio::fs::create_dir_all(&dest).await?;
     tokio::fs::create_dir_all(&downloads).await?;
