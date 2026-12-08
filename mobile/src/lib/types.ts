@@ -223,6 +223,22 @@ export interface ReplyStats {
   tokens?: number;
   tokens_per_sec?: number;
   prompt_per_sec?: number;
+  /** How full the model's context was for this reply. */
+  context?: ContextUse;
+}
+
+/** How much of the model's context a reply's prompt took, in tokens. */
+export interface ContextUse {
+  /** The prompt the model read. */
+  used: number;
+  /** The context size. */
+  size: number;
+  /** Older messages get summarized once the prompt reaches this. */
+  summarize_at: number;
+  /** About how much of the prompt is the system prompt and tool list. */
+  fixed: number;
+  /** Older messages are already summarized. */
+  summarized?: boolean;
 }
 
 /** Sends quick questions to a small model and everything else to a big one. */

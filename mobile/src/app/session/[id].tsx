@@ -33,6 +33,7 @@ import { VoiceMode } from '../../components/VoiceMode';
 import { LocationChip, locationLabel, useHere } from '../../components/Location';
 import { useAttachments } from '../../components/Attachments';
 import { Composer } from '../../components/Composer';
+import { ContextMeter, latestContext } from '../../components/ContextMeter';
 import { ModelSheet, modelLabel } from '../../components/ModelPicker';
 import { m3, radius, space, type } from '../../components/theme';
 import { Banner, Icon, IconButton, StatusBadge } from '../../components/ui';
@@ -70,6 +71,7 @@ export default function ChatScreen() {
   const { id, title: initialTitle, voice } = useLocalSearchParams<{ id: string; title?: string; voice?: string }>();
   const insets = useSafeAreaInsets();
   const stream = useSessionStream(client, id);
+  const contextUse = useMemo(() => latestContext(stream.messages), [stream.messages]);
   const wide = useWide();
   const page = usePageStyle();
   const [title, setTitle] = useState(initialTitle ?? 'Session');
@@ -674,6 +676,7 @@ export default function ChatScreen() {
               }}
               onTalk={() => setTalking(true)}
               running={running ? { onStop: stop, stopping } : undefined}
+              extraActions={<ContextMeter use={contextUse} />}
               autoFocus={wide}
             />
           </View>

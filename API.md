@@ -1279,7 +1279,7 @@ not a sandbox.
 | `tool_call_id`, `tool_name` | string | tool results |
 | `is_error` | boolean (omitted when false) | tool results |
 | `created_at` | string | always |
-| `stats` | `{model, route?, tokens?, tokens_per_sec?, prompt_per_sec?}` | assistant: the model's file name, `quick`/`heavy` when routing picked it, and llama-server's timings |
+| `stats` | `{model, route?, tokens?, tokens_per_sec?, prompt_per_sec?, context?}` | assistant: the model's file name, `quick`/`heavy` when routing picked it, and llama-server's timings. `context` is `{used, size, summarize_at, fixed, summarized}` in tokens: the prompt this reply read, the context size, the prompt size at which older messages get summarized, about how much of it is the system prompt and tool list, and whether a summary is in use |
 
 ### ModelStatus
 
