@@ -6,6 +6,7 @@ import { fileChange, partialArgs, readArgs, type FileChange } from '../lib/liveC
 import type { Draft, Message, ReplyStats, ToolCall } from '../lib/types';
 import { MessageFiles, MessagePicture } from './Attachments';
 import { ChangesLine, CodeChange } from './CodeChange';
+import { CopyButton } from './CopyButton';
 import { Markdown } from './Markdown';
 import { trimPartialMarkdown, useSmoothText } from '../lib/useSmoothText';
 import { m3, mono as monoFont, radius, space, type } from './theme';
@@ -263,7 +264,10 @@ export const ToolActivityRow = memo(function ToolActivityRow({
             <CodeChange change={change} />
           ) : (
             <>
-              <Text style={styles.toolSection}>{call.name}</Text>
+              <View style={styles.toolSectionRow}>
+                <Text style={styles.toolSection}>{call.name}</Text>
+                <CopyButton text={() => toolDetails(call)} />
+              </View>
               <ScrollView horizontal nestedScrollEnabled>
                 <Text selectable style={styles.toolMono}>
                   {toolDetails(call)}
@@ -273,7 +277,10 @@ export const ToolActivityRow = memo(function ToolActivityRow({
           )}
           {result ? (
             <>
-              <Text style={styles.toolSection}>Result</Text>
+              <View style={styles.toolSectionRow}>
+                <Text style={styles.toolSection}>Result</Text>
+                <CopyButton text={content} />
+              </View>
               <ScrollView horizontal nestedScrollEnabled>
                 <Text selectable style={styles.toolMono}>
                   {shown || '(empty)'}
@@ -682,6 +689,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   stepNote: { color: m3.onSurfaceVariant, paddingVertical: 4 },
+  toolSectionRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: space.sm },
   toolSection: { ...type.labelMedium, color: m3.outline, textTransform: 'uppercase', marginTop: space.sm },
   toolMono: {
     color: m3.onSurface,

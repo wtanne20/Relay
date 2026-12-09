@@ -3,9 +3,11 @@ import { router } from 'expo-router';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { describeError } from '../lib/api';
+import { TOKEN_COLORS } from '../lib/highlight';
 import { alert } from './Dialogs';
 import { useDownload } from '../lib/download';
 import { openLink } from '../lib/links';
+import { CopyButton, HighlightedCode } from './CopyButton';
 import { MockupCard, isMockup } from './Mockup';
 import { colors, radius, space } from './theme';
 import { Icon } from './ui';
@@ -276,10 +278,15 @@ function InlineDownload({ label, path }: { label: string; path: string }) {
 export function CodeBlock({ lang, text }: { lang: string; text: string }) {
   return (
     <View style={styles.codeBlock}>
-      {lang ? <Text style={styles.codeLang}>{lang}</Text> : null}
-      <ScrollView horizontal showsHorizontalScrollIndicator nestedScrollEnabled>
+      <View style={styles.codeHead}>
+        <Text style={styles.codeLang} numberOfLines={1}>
+          {lang || 'text'}
+        </Text>
+        <CopyButton text={text} />
+      </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator nestedScrollEnabled contentContainerStyle={styles.codeBody}>
         <Text selectable style={styles.codeText}>
-          {text}
+          <HighlightedCode code={text} lang={lang} />
         </Text>
       </ScrollView>
     </View>
@@ -585,11 +592,25 @@ const styles = StyleSheet.create({
   codeBlock: {
     backgroundColor: colors.code,
     borderRadius: radius.md,
-    padding: space.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
     marginVertical: space.sm,
+    overflow: 'hidden',
   },
-  codeLang: { color: colors.textFaint, fontSize: 11, marginBottom: space.xs, textTransform: 'uppercase' },
-  codeText: { fontFamily: monoFont, fontSize: 13, lineHeight: 19, color: colors.text },
+  codeHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+    paddingLeft: space.md,
+    paddingRight: space.xs,
+    paddingVertical: 2,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  codeLang: { flexShrink: 1, color: colors.textFaint, fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.5 },
+  codeBody: { padding: space.md },
+  codeText: { fontFamily: monoFont, fontSize: 13, lineHeight: 19, color: TOKEN_COLORS.plain },
   quote: { borderLeftWidth: 3, borderLeftColor: colors.border, paddingLeft: space.md, marginVertical: space.xs },
   rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginVertical: space.md },
   list: { marginVertical: 3 },
