@@ -161,7 +161,7 @@ export class RelayClient {
   loadModel() {
     return this.request<{ ok: boolean }>('POST', '/model/load');
   }
-  /** Frees the GPU; the model loads again when a chat is opened. */
+  /** Frees the GPU; the model loads again when a message is sent. */
   unloadModel() {
     return this.request<{ ok: boolean }>('POST', '/model/unload');
   }

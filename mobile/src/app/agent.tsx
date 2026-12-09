@@ -405,7 +405,7 @@ export default function AgentSettingsScreen() {
           <Segmented
             label="Unload when unused"
             icon="power-sleep"
-            hint="Frees the GPU for other apps. Loading again takes a few seconds when you open a chat."
+            hint="Frees the GPU for other apps. Loading again takes a few seconds the next time you send a message."
             value={String(l.idle_unload_minutes ?? 15)}
             options={unloadOptions(l.idle_unload_minutes ?? 15)}
             onChange={(v) => set('llama', { idle_unload_minutes: Number(v) })}

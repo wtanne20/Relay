@@ -1,4 +1,4 @@
-/** `idle`: unloaded to free the GPU; it loads when a chat is opened. */
+/** `idle`: unloaded to free the GPU; it loads when a message is sent. */
 export type ModelState = 'idle' | 'starting' | 'ready' | 'error';
 
 export interface ModelStatus {

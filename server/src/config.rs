@@ -289,7 +289,7 @@ pub struct LlamaConfig {
     /// Download llama.cpp and pick a model automatically when not configured.
     pub auto_setup: bool,
     /// Unload the model after this many minutes without use, freeing the
-    /// GPU; it loads again when a chat is opened. 0 keeps it loaded.
+    /// GPU; it loads again when a message is sent. 0 keeps it loaded.
     pub idle_unload_minutes: u32,
 }
 

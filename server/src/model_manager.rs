@@ -205,7 +205,7 @@ impl ModelManager {
         &self.speeds
     }
 
-    /// Notes that the model is wanted (a chat was opened or a prompt sent),
+    /// Notes that the model is wanted (a message was sent or Load pressed),
     /// and loads it if it was unloaded.
     pub fn wake(&self) {
         self.activity.touch();
