@@ -89,6 +89,19 @@ export function toolSummary(call: ToolCall, result: Message | undefined, running
       const pct = typeof a.progress === 'number' ? ` (${Math.round(a.progress)}%)` : '';
       return `Sent you an update${pct}: ${msg}`;
     }
+    case 'delegate': {
+      const brief = a.brief && typeof a.brief === 'object' ? (a.brief as Record<string, unknown>) : a;
+      const goal = shorten(typeof brief.goal === 'string' ? brief.goal : 'a step', 56);
+      if (pending) return running ? `Worker on it: ${goal}` : `Handed off: ${goal} — stopped`;
+      if (result.is_error) return `Couldn't hand off: ${goal}`;
+      try {
+        const r = JSON.parse(result.content) as { result?: string; step?: number };
+        const step = typeof r.step === 'number' ? `Step ${r.step}: ` : '';
+        return `${step}${goal} — ${r.result === 'passed' ? 'passed' : 'not done'}`;
+      } catch {
+        return `Handed off: ${goal}`;
+      }
+    }
     default:
       return `${call.name}${result?.is_error ? ' — failed' : ''}`;
   }
