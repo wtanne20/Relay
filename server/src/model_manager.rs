@@ -908,6 +908,19 @@ impl Supervisor {
         if self.no_mtp.contains(&self.cfg.model_path) {
             args = without_mtp(&args);
         }
+        // Parts of a model always run from system memory: whatever doesn't
+        // fit on the GPU, and big lookup tables such as Qwen4's per-layer
+        // embeddings, which llama.cpp reads row by row as tokens need them.
+        // Memory-mapped (llama.cpp's default), those reads go to the model
+        // file once the OS drops it from its cache, after a reboot or under
+        // memory pressure: from a hard drive that is 10 tok/s instead of 150.
+        // So read the model into RAM once when it fits there.
+        let model_mib =
+            std::fs::metadata(&self.cfg.model_path).map_or(0, |m| m.len() / (1024 * 1024));
+        let into_ram = into_ram_env(&args, model_mib, available_ram_mib());
+        if !into_ram.is_empty() {
+            tracing::info!("keeping the model in RAM ({model_mib} MiB): {into_ram:?}");
+        }
         // A vision file next to the model lets it read pictures.
         let mut mmproj_mib = 0;
         if !args
@@ -979,6 +992,7 @@ impl Supervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        cmd.envs(into_ram.iter().copied());
         if let Some(dir) = exe.parent() {
             // So CUDA/ggml DLLs next to the exe are found.
             cmd.current_dir(dir);
@@ -1002,6 +1016,70 @@ impl Supervisor {
         }
         Ok(child)
     }
+}
+
+/// System memory free for new use, in MiB (0 if unknown).
+fn available_ram_mib() -> u64 {
+    let Ok(mut sys) = sysinfo::System::new() else {
+        return 0;
+    };
+    sys.refresh_memory();
+    sys.available_memory() / (1024 * 1024)
+}
+
+/// RAM to leave for everything else after reading the model in, in MiB.
+const RAM_SPARE_MIB: u64 = 8 * 1024;
+
+/// Flags with which the person has chosen how the model file is read.
+const LOAD_FLAGS: &[&str] = &[
+    "--mmap",
+    "--no-mmap",
+    "--mlock",
+    "--load-mode",
+    "-lm",
+    "--direct-io",
+    "--no-direct-io",
+];
+
+/// Flags with which the person has chosen whether big tensors are read
+/// from disk on demand.
+const LAZY_FLAGS: &[&str] = &["--lazy-mode", "-lzm"];
+
+/// Read the model into RAM instead of mapping it. llama.cpp renamed the
+/// setting (--no-mmap became --load-mode) and each build refuses the flag
+/// it doesn't know, but ignores an environment variable it doesn't know,
+/// so these work with either.
+const LOAD_ENV: &[(&str, &str)] = &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")];
+
+/// Keep big tensors in RAM. llama.cpp's lazy mode otherwise leaves any
+/// tensor over 4 GiB on disk and reads its rows as tokens need them: for
+/// Qwen4's 13 GB per-layer embeddings, a disk read on every token. It is
+/// its own setting: reading the model in doesn't turn it off.
+const LAZY_ENV: &[(&str, &str)] = &[("LLAMA_ARG_LAZY_MODE", "off")];
+
+/// The environment that keeps the whole model in RAM, for each part the
+/// person hasn't chosen themselves, when the file fits in free RAM with
+/// room to spare. Empty to leave llama.cpp's defaults.
+fn into_ram_env(
+    args: &[String],
+    model_mib: u64,
+    free_ram_mib: u64,
+) -> Vec<(&'static str, &'static str)> {
+    if model_mib == 0 || free_ram_mib < model_mib + RAM_SPARE_MIB {
+        return Vec::new();
+    }
+    let chosen = |flags: &[&str]| {
+        args.iter()
+            .any(|a| flags.contains(&a.split('=').next().unwrap_or(a)))
+    };
+    let mut env = Vec::new();
+    if !chosen(LOAD_FLAGS) {
+        env.extend_from_slice(LOAD_ENV);
+    }
+    if !chosen(LAZY_FLAGS) {
+        env.extend_from_slice(LAZY_ENV);
+    }
+    env
 }
 
 /// llama.cpp's default --fit margin, in MiB.
@@ -1270,6 +1348,46 @@ mod tests {
         );
         let args = lines(&["--spec-type=draft-mtp", "-c", "10"]);
         assert_eq!(without_mtp(&args), lines(&["-c", "10"]));
+    }
+
+    #[test]
+    fn keeps_the_model_in_ram_when_it_fits() {
+        let all: Vec<(&str, &str)> = [LOAD_ENV, LAZY_ENV].concat();
+        let none: Vec<String> = Vec::new();
+        // 35.6 GB model, 90 GB free: read it in, lazy mode off.
+        assert_eq!(into_ram_env(&none, 35_580, 90_000), all);
+        assert_eq!(into_ram_env(&lines(&["-np", "1"]), 35_580, 90_000), all);
+        // Not enough RAM to hold it with room to spare: leave the defaults.
+        assert!(into_ram_env(&none, 35_580, 40_000).is_empty());
+        assert!(into_ram_env(&none, 0, 90_000).is_empty());
+        // The person's own load mode wins, but lazy mode still goes off.
+        for args in [
+            &["--mmap"][..],
+            &["--no-mmap"],
+            &["--mlock"],
+            &["--load-mode", "none"],
+            &["-lm", "mlock"],
+            &["--load-mode=dio"],
+        ] {
+            assert_eq!(
+                into_ram_env(&lines(args), 35_580, 90_000),
+                LAZY_ENV,
+                "{args:?}"
+            );
+        }
+        // And their own lazy mode wins over ours.
+        assert_eq!(
+            into_ram_env(&lines(&["--lazy-mode", "on"]), 35_580, 90_000),
+            LOAD_ENV
+        );
+        assert!(
+            into_ram_env(
+                &lines(&["--load-mode", "mmap", "-lzm", "auto"]),
+                35_580,
+                90_000
+            )
+            .is_empty()
+        );
     }
 
     #[test]
