@@ -81,9 +81,10 @@ export function toolSummary(call: ToolCall, result: Message | undefined, running
       const asks = a.kind === 'question' || (Array.isArray(a.replies) && a.replies.length > 0);
       if (result?.is_error) return `Notification not sent: ${msg}`;
       if (asks) {
-        if (pending) return running ? `Asked you: ${msg}` : `Asked you: ${msg} — no answer`;
+        // The outcome first: on a phone the end of the line is cut off.
+        if (pending) return running ? `Waiting for you: ${msg}` : `No answer: ${msg}`;
         const answer = result.content.match(/^The user answered: (.*)$/s);
-        return answer ? `Asked you: ${msg} — you said “${shorten(answer[1], 40)}”` : `Asked you: ${msg} — no answer`;
+        return answer ? `You said “${shorten(answer[1], 30)}”: ${msg}` : `No answer: ${msg}`;
       }
       if (a.kind === 'done') return `Will tell you it's done: ${msg}`;
       const pct = typeof a.progress === 'number' ? ` (${Math.round(a.progress)}%)` : '';
@@ -92,12 +93,12 @@ export function toolSummary(call: ToolCall, result: Message | undefined, running
     case 'delegate': {
       const brief = a.brief && typeof a.brief === 'object' ? (a.brief as Record<string, unknown>) : a;
       const goal = shorten(typeof brief.goal === 'string' ? brief.goal : 'a step', 56);
-      if (pending) return running ? `Worker on it: ${goal}` : `Handed off: ${goal} — stopped`;
+      if (pending) return running ? `Worker on it: ${goal}` : `Stopped: ${goal}`;
       if (result.is_error) return `Couldn't hand off: ${goal}`;
       try {
         const r = JSON.parse(result.content) as { result?: string; step?: number };
-        const step = typeof r.step === 'number' ? `Step ${r.step}: ` : '';
-        return `${step}${goal} — ${r.result === 'passed' ? 'passed' : 'not done'}`;
+        const step = typeof r.step === 'number' ? `Step ${r.step} ` : '';
+        return `${step}${r.result === 'passed' ? 'passed' : 'not done'}: ${goal}`;
       } catch {
         return `Handed off: ${goal}`;
       }

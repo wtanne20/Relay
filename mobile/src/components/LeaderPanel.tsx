@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { useClient } from '../lib/connection';
 import { loadFlag, saveFlag } from '../lib/storage';
@@ -20,15 +20,15 @@ export function isActive(d: Delegation): boolean {
 export function phaseLabel(d: Delegation): string {
   switch (d.status) {
     case 'queued':
-      return 'Waiting its turn';
+      return 'Waiting';
     case 'running':
-      return 'A worker is on it';
+      return 'Working';
     case 'checking':
-      return 'Relay is running the checks';
+      return 'Running checks';
     case 'verifying':
-      return 'Reviewing it against your words';
+      return 'Reviewing';
     case 'passed':
-      return 'Passed the checks and the review';
+      return 'Passed';
     case 'stopped':
       return 'Stopped';
     case 'failed':
@@ -150,7 +150,8 @@ function factsOf(d: Delegation): string[] {
   const facts: string[] = [];
   if (d.round > 1) facts.push(`round ${d.round}`);
   if (d.checks.length) facts.push(`${checksPassed}/${d.checks.length} checks`);
-  if (d.verdict) facts.push(d.verdict.verdict === 'pass' ? 'review passed' : `review ${d.verdict.verdict}`);
+  // A pass implies the review passed; only an odd review is worth the room.
+  if (d.verdict && d.verdict.verdict !== 'pass') facts.push(`review ${d.verdict.verdict}`);
   if (d.report?.changed_files.length) {
     const f = d.report.changed_files;
     facts.push(f.length === 1 ? (f[0].split(/[\\/]/).pop() ?? f[0]) : `${f.length} files`);
@@ -207,7 +208,9 @@ export function LeaderPanel({
           )}
           {!open && active ? (
             <Text style={[type.bodyMedium, styles.headNow]} numberOfLines={1}>
-              <Text style={{ color: m3.onSurfaceVariant }}>Step {active.step} · </Text>
+              <Text style={{ color: m3.primary }}>
+                Step {active.step} of {list.length} ·{' '}
+              </Text>
               {active.brief.goal}
             </Text>
           ) : (
@@ -268,6 +271,8 @@ function Segments({ list }: { list: Delegation[] }) {
 }
 
 function StepRow({ d }: { d: Delegation }) {
+  // On a phone the whole row is the button; the arrow only takes room from the text.
+  const wide = useWindowDimensions().width >= 600;
   const icon = statusIcon(d);
   const working = isActive(d) && d.status !== 'queued';
   const elapsed = useElapsed(d.created_at, working);
@@ -276,12 +281,10 @@ function StepRow({ d }: { d: Delegation }) {
   const chat = d.worker_id && d.worker_title !== null ? d.worker_id : null;
   const facts = factsOf(d);
   if (!chat && d.worker_id) facts.push('chat put away');
-  const sub =
-    d.status === 'failed'
-      ? phaseLabel(d)
-      : working || d.status === 'queued'
-        ? phaseLabel(d)
-        : facts.join(' · ') || phaseLabel(d);
+  // Status first, so a cut-off line still says what is happening.
+  const sub = [working ? `${phaseLabel(d)} ${clock(elapsed)}` : phaseLabel(d), ...(d.status === 'passed' ? facts : [])].join(
+    ' · ',
+  );
   return (
     <Pressable
       onPress={() => chat && router.push({ pathname: '/session/[id]', params: { id: chat, title: d.worker_title ?? '' } })}
@@ -301,10 +304,7 @@ function StepRow({ d }: { d: Delegation }) {
             {icon ? <Icon name={icon.name} size={18} color={icon.color} /> : <ActivityIndicator size={14} color={m3.primary} />}
           </View>
           <View style={styles.rowText}>
-            <Text
-              style={[type.bodyMedium, { color: settled ? m3.onSurfaceVariant : m3.onSurface }]}
-              numberOfLines={working ? 2 : 1}
-            >
+            <Text style={[type.bodyMedium, { color: settled ? m3.onSurfaceVariant : m3.onSurface }]} numberOfLines={2}>
               {d.brief.goal}
             </Text>
             <Text
@@ -317,8 +317,7 @@ function StepRow({ d }: { d: Delegation }) {
               {sub}
             </Text>
           </View>
-          {working ? <Text style={[type.labelMedium, styles.elapsed]}>{clock(elapsed)}</Text> : null}
-          {chat ? <Icon name="chevron-right" size={18} color={hovered ? m3.onSurfaceVariant : m3.outline} /> : null}
+          {chat && wide ? <Icon name="chevron-right" size={18} color={hovered ? m3.onSurfaceVariant : m3.outline} /> : null}
         </>
       )}
     </Pressable>
@@ -383,7 +382,7 @@ const styles = StyleSheet.create({
   headNow: { flex: 1, minWidth: 0, color: m3.onSurface },
   segments: { flexDirection: 'row', gap: 3, flexShrink: 0 },
   segment: { width: 14, height: 4, borderRadius: 2 },
-  scroll: { maxHeight: 232 },
+  scroll: { maxHeight: 280 },
   hide: { padding: 6 },
   rows: { paddingHorizontal: space.xs, paddingBottom: space.xs },
   row: {
@@ -397,7 +396,6 @@ const styles = StyleSheet.create({
   rowActive: { backgroundColor: m3.surfaceContainer },
   rowIcon: { width: 22, alignItems: 'center' },
   rowText: { flex: 1, minWidth: 0, gap: 1 },
-  elapsed: { color: m3.primary, fontVariant: ['tabular-nums'] },
   worker: {
     ...trayFrame,
     flexDirection: 'row',

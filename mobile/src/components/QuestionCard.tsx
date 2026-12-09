@@ -126,7 +126,7 @@ export function ProgressStrip({ title, message, progress }: { title: string; mes
     <View style={styles.strip} accessibilityLabel={`${title}: ${message}${pct !== null ? `, ${pct}% done` : ''}`}>
       <View style={styles.stripHead}>
         <ActivityIndicator size={14} color={m3.primary} />
-        <Text style={[type.bodyMedium, styles.stripText]} numberOfLines={1}>
+        <Text style={[type.bodyMedium, styles.stripText]} numberOfLines={2}>
           {title ? <Text style={styles.stripTitle}>{title} · </Text> : null}
           {message}
         </Text>
@@ -152,7 +152,7 @@ export const trayFrame = {
 } as const;
 
 const styles = StyleSheet.create({
-  card: { ...trayFrame, padding: space.lg, paddingTop: space.md, gap: space.md },
+  card: { ...trayFrame, padding: space.md, paddingHorizontal: space.md + 2, gap: space.sm + 2 },
   head: { flexDirection: 'row', alignItems: 'center', gap: space.sm, minHeight: 24 },
   title: { flex: 1, minWidth: 0, color: m3.onSurfaceVariant },
   wait: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 },
@@ -163,7 +163,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.md,
-    minHeight: 48,
+    minHeight: 44,
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
     borderRadius: radius.md,

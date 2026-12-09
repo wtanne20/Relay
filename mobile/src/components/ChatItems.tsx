@@ -440,7 +440,9 @@ function WorkGroup({
 }) {
   // Follows the work (open while it's going on, folded after) until tapped.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const open = userOpen ?? active;
+  // A lone step already reads in full on the folded line: opening it would say it twice.
+  const lone = parts.length === 1 && parts[0].kind === 'tool';
+  const open = userOpen ?? (active && !lone);
   const calls = parts.flatMap((p) => (p.kind === 'tool' ? [p.call] : []));
   const thoughts = parts.filter((p) => p.kind === 'thought');
   // One step handed to a worker: its line names the step and how it went.
