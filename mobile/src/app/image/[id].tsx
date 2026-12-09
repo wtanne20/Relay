@@ -436,21 +436,18 @@ export default function ImageChatScreen() {
       <TuneSheet visible={tuning} value={tune} onChange={setTune} onClose={() => setTuning(false)} />
       <PictureViewer
         name={viewing}
+        names={turns?.flatMap((t) => t.images) ?? []}
         onClose={() => setViewing(null)}
-        actions={
-          viewing
-            ? [
-                {
-                  icon: 'auto-fix',
-                  label: 'Refine this',
-                  onPress: () => {
-                    setBase(viewing);
-                    input.current?.focus();
-                  },
-                },
-              ]
-            : undefined
-        }
+        actions={(name) => [
+          {
+            icon: 'auto-fix',
+            label: 'Refine this',
+            onPress: () => {
+              setBase(name);
+              input.current?.focus();
+            },
+          },
+        ]}
       />
     </View>
   );

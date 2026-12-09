@@ -8,7 +8,7 @@ import { alert } from './Dialogs';
 import { useDownload } from '../lib/download';
 import { openLink } from '../lib/links';
 import { CopyButton, HighlightedCode } from './CopyButton';
-import { MockupCard, isMockup } from './Mockup';
+import { MockupCard, MockupGallery, isMockup, mockupItem, type MockupBlock } from './Mockup';
 import { colors, radius, space } from './theme';
 import { Icon } from './ui';
 
@@ -27,7 +27,9 @@ type Block =
   | { kind: 'quote'; text: string }
   | { kind: 'rule' }
   | { kind: 'table'; head: string[]; rows: string[][] }
-  | { kind: 'para'; text: string };
+  | { kind: 'para'; text: string }
+  /** HTML/SVG blocks in a row, drawn as one card to flip through. */
+  | { kind: 'mockups'; blocks: MockupBlock[]; start: number };
 
 /** "| a | b |" -> ["a", "b"]; pipes inside `code` are kept. */
 function cells(line: string): string[] {
@@ -494,12 +496,10 @@ function sameBlock(a: Block, b: Block): boolean {
 const BlockView = memo(
   function BlockView({ b, k: key, color }: { b: Block; k: string; color: string }) {
     switch (b.kind) {
+      case 'mockups':
+        return <MockupCard key={key} blocks={b.blocks} start={b.start} />;
       case 'code':
-        return isMockup(b.lang, b.text) ? (
-          <MockupCard key={key} lang={b.lang} source={b.text} complete={b.closed} />
-        ) : (
-          <CodeBlock key={key} lang={b.lang} text={b.text} />
-        );
+        return <CodeBlock key={key} lang={b.lang} text={b.text} />;
       case 'heading':
         return (
           <Text
@@ -561,14 +561,42 @@ const BlockView = memo(
   (a, b) => a.k === b.k && a.color === b.color && sameBlock(a.b, b.b),
 );
 
+/**
+ * Mockup code blocks in a row become one 'mockups' block; also returns
+ * every finished mockup in the reply, for the viewer to flip through.
+ */
+function groupMockups(blocks: Block[]): { blocks: Block[]; mockups: MockupBlock[] } {
+  const out: Block[] = [];
+  const mockups: MockupBlock[] = [];
+  for (const b of blocks) {
+    if (b.kind !== 'code' || !isMockup(b.lang, b.text)) {
+      out.push(b);
+      continue;
+    }
+    const m = { lang: b.lang, source: b.text, complete: b.closed };
+    const last = out[out.length - 1];
+    if (last?.kind === 'mockups') last.blocks.push(m);
+    else out.push({ kind: 'mockups', blocks: [m], start: mockups.length });
+    if (m.complete) mockups.push(m);
+  }
+  return { blocks: out, mockups };
+}
+
 function MarkdownImpl({ text, color = colors.text }: { text: string; color?: string }) {
-  const blocks = useMemo(() => parseBlocks(text), [text]);
+  const { blocks, mockups } = useMemo(() => groupMockups(parseBlocks(text)), [text]);
+  const gallery = useMemo(
+    () => mockups.map((m, i) => mockupItem(m, i + 1, mockups.length)),
+    // Only finished mockups count, so streaming text doesn't remake the list.
+    [mockups.map((m) => m.source).join('\u0000')], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   return (
-    <View>
-      {blocks.map((b, i) => (
-        <BlockView key={`b${i}`} k={`b${i}`} b={b} color={color} />
-      ))}
-    </View>
+    <MockupGallery.Provider value={gallery}>
+      <View>
+        {blocks.map((b, i) => (
+          <BlockView key={`b${i}`} k={`b${i}`} b={b} color={color} />
+        ))}
+      </View>
+    </MockupGallery.Provider>
   );
 }
 

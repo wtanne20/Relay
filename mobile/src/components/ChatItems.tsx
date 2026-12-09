@@ -4,7 +4,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { toolDetails, toolSummary } from '../lib/format';
 import { fileChange, partialArgs, readArgs, type FileChange } from '../lib/liveCode';
 import type { Draft, Message, ReplyStats, ToolCall } from '../lib/types';
-import { MessageFiles, MessagePicture } from './Attachments';
+import { MessageFiles, MessagePictures } from './Attachments';
 import { ChangesLine, CodeChange } from './CodeChange';
 import { CopyButton } from './CopyButton';
 import { Markdown } from './Markdown';
@@ -35,9 +35,7 @@ export function UserBubble({ message }: { message: Message }) {
     <View style={styles.userRow}>
       {pictures.length ? (
         <View style={styles.userPictures}>
-          {pictures.map((p) => (
-            <MessagePicture key={p} name={p} />
-          ))}
+          <MessagePictures names={pictures} />
         </View>
       ) : null}
       <MessageFiles files={message.files ?? []} />

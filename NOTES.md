@@ -2,6 +2,19 @@
 
 > Running log. **Last updated: 2026-11-09 — desktop app for Proot (arm64 .deb), v1.0.8.**
 
+## Mockup viewer (2026-12-09)
+
+Owner wants mockups to fit the view, zoom, and flip through several, like Claude's own.
+- `MediaViewer.tsx`: full-screen viewer for mockups and stored pictures. Opens fitted (a long page opens
+  at full width from the top); pinch, wheel/ctrl+wheel, double tap, +/- buttons and keys zoom; drag or
+  trackpad scroll pans; swipe, arrows, dots and arrow keys flip. Drawn at the zoom (not stretched), so it
+  stays sharp. Built on PanResponder, no new dependencies.
+- Mockup blocks in a row are one card with a pager; the viewer flips through every mockup in the reply.
+  Titles come from each block's `<title>`. MOCKUP_HINT tells the model to do one block per screen.
+- Desktop frame also measures scrollHeight: the viewer shows the whole page, the chat card the first screen.
+- Phone: the PC draws mockups at 2x (`--force-device-scale-factor=2`), so zooming stays sharp.
+- Sent pictures and image-chat pictures open in the same viewer and flip through each other.
+
 ## Builds trimmed to Windows, Arch and Proot (2026-11-15)
 
 Owner only wants the Relay app for Windows, Arch Linux x86-64 and Proot. Dropped the `.deb`s and the

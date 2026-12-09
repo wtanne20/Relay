@@ -18,6 +18,9 @@ use anyhow::{Context, Result, bail};
 pub const MAX_HTML: usize = 512 * 1024;
 const DEFAULT_SIZE: (u32, u32) = (1280, 800);
 const RENDER_TIMEOUT: Duration = Duration::from_secs(45);
+/// Pictures are drawn at twice their size, so they stay sharp on a phone's
+/// screen and when zoomed in on.
+const PIXEL_RATIO: u32 = 2;
 
 /// Blocks all network access and scripts; only inline styles and data: images.
 pub const CSP: &str =
@@ -93,6 +96,7 @@ pub fn mockup_id(page: &str, size: (u32, u32)) -> String {
     let mut h = std::hash::DefaultHasher::new();
     page.hash(&mut h);
     size.hash(&mut h);
+    PIXEL_RATIO.hash(&mut h);
     format!("{:016x}{:08x}", h.finish(), page.len() as u32)
 }
 
@@ -159,6 +163,7 @@ pub async fn render(dir: &Path, id: &str, page: &str, size: (u32, u32)) -> Resul
         .arg("--disable-extensions")
         .arg("--hide-scrollbars")
         .arg(format!("--window-size={},{}", size.0, size.1))
+        .arg(format!("--force-device-scale-factor={PIXEL_RATIO}"))
         .arg(format!("--screenshot={}", png.display()))
         .arg(url)
         .stdin(Stdio::null())
