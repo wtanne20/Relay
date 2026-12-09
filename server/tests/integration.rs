@@ -3077,3 +3077,55 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
     assert_eq!(r["is_error"], true, "{r}");
     pws.until_status(&["done", "error", "stopped"]).await;
 }
+
+#[tokio::test]
+async fn a_model_repeating_itself_is_stopped_and_asked_to_wrap_up() {
+    let h = Harness::start().await;
+    let dir = h.dir.join("looping");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let (_, v) = h
+        .post("/projects", json!({"path": dir.to_string_lossy()}))
+        .await;
+    let pid = v["project"]["id"].as_str().expect("id").to_string();
+    let (st, v) = h
+        .post(&format!("/projects/{pid}/sessions"), json!({}))
+        .await;
+    assert_eq!(st, 201, "{v}");
+    let sid = v["session"]["id"].as_str().expect("id").to_string();
+    let mut ws = h.ws(&sid).await;
+
+    // The same call with the same result: run twice, then held back, and
+    // after a few of those the run is wound up with an answer.
+    let (st, _) = h
+        .post(&format!("/sessions/{sid}/prompt"), json!({"content": "loop: look around"}))
+        .await;
+    assert_eq!(st, 202);
+    let events = ws.until_status(&["done", "error", "stopped"]).await;
+    assert_eq!(events.last().expect("status")["status"], "done", "{events:?}");
+    let results: Vec<&Value> = events.iter().filter(|e| e["type"] == "tool_result").collect();
+    let held = results
+        .iter()
+        .filter(|e| e["content"].as_str().is_some_and(|c| c.starts_with("not run")))
+        .count();
+    assert_eq!(results.len() - held, 2, "{results:?}");
+    assert!(held >= 4, "{results:?}");
+    assert!(results[1]["content"].as_str().unwrap_or("").contains("same result"));
+    let fin = events.iter().rev().find(|e| e["type"] == "final").expect("final");
+    let text = fin["content"].as_str().unwrap_or("");
+    assert!(text.contains("Wrapped up"), "{text}");
+    assert!(text.contains("repeating the same tool calls"), "{text}");
+
+    // The step limit winds a run up the same way instead of ending in an error.
+    let (st, _) = h
+        .req(reqwest::Method::PATCH, "/settings", Some(json!({"agent": {"max_steps": 2}})))
+        .await;
+    assert_eq!(st, 200);
+    let (st, _) = h
+        .post(&format!("/sessions/{sid}/prompt"), json!({"content": "loop: once more"}))
+        .await;
+    assert_eq!(st, 202);
+    let events = ws.until_status(&["done", "error", "stopped"]).await;
+    assert_eq!(events.last().expect("status")["status"], "done", "{events:?}");
+    let fin = events.iter().rev().find(|e| e["type"] == "final").expect("final");
+    assert!(fin["content"].as_str().unwrap_or("").contains("limit of 2 steps"), "{fin}");
+}
