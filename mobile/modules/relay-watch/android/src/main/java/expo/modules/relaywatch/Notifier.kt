@@ -15,9 +15,10 @@ import androidx.core.app.RemoteInput
  * watcher (WatchService) and the periodic check-in (NoticeWorker), and
  * remembers what was shown so the two don't tell you the same thing twice.
  *
- * Collapsed, a notification reads at a glance:
+ * Collapsed, a notification reads at a glance, status first so a title
+ * cut short still says what happened:
  *   Relay · My project
- *   Morning summary · Done
+ *   Done · Morning summary
  *   3 new emails, none urgent; rain after 4 PM.
  * The lock screen shows only the title until the phone is unlocked.
  */
@@ -83,7 +84,7 @@ object Notifier {
     remember(ctx, sessionId, "update")
     if (WatchService.viewing == sessionId) return
     ensureChannel(ctx)
-    val heading = if (progress != null) "${title.ifBlank { "A chat" }} · $progress%" else heading(title, "update")
+    val heading = if (progress != null) "$progress% · ${title.ifBlank { "A chat" }}" else heading(title, "update")
     val b = NotificationCompat.Builder(ctx, CHANNEL_PROGRESS)
       .setSmallIcon(icon(ctx))
       .setContentTitle(heading)
@@ -159,6 +160,76 @@ object Notifier {
       )
     }
     notify(ctx, nid, b)
+  }
+
+  /** One of a task leader's steps, as its latest delegation event has it. */
+  data class Step(val n: Int, val status: String, val goal: String, val error: String?)
+
+  private fun working(s: Step) = s.status == "running" || s.status == "checking" || s.status == "verifying"
+
+  /** "Working", "Passed": the same few words the app's steps panel uses. */
+  private fun phase(s: Step) = when (s.status) {
+    "queued" -> "waiting"
+    "running" -> "working"
+    "checking" -> "running checks"
+    "verifying" -> "reviewing"
+    "passed" -> "passed"
+    "failed" -> "not done"
+    "stopped" -> "stopped"
+    else -> s.status
+  }
+
+  private fun mark(s: Step) = when {
+    s.status == "passed" -> "✓"
+    s.status == "failed" -> "✗"
+    s.status == "queued" -> "○"
+    s.status == "stopped" -> "–"
+    else -> "◐"
+  }
+
+  /**
+   * A task leader's steps as one quiet notification that updates in place,
+   * like the steps panel in the app:
+   *   1 of 3 done · Task leader
+   *   Step 2 working: Write README.md explaining…
+   * Expanded, one line per step with a tick, a half circle (working), an
+   * empty circle (waiting) or a cross. It sounds only when it first shows
+   * and when a step fails, and the leader's "Done" replaces it.
+   */
+  fun tellSteps(ctx: Context, scheme: String, leaderId: String, project: String, title: String, steps: List<Step>) {
+    if (steps.isEmpty() || WatchService.viewing == leaderId) return
+    ensureChannel(ctx)
+    val done = steps.count { it.status == "passed" }
+    val now = steps.firstOrNull { working(it) } ?: steps.lastOrNull { it.status == "queued" } ?: steps.last()
+    val failedNow = now.status == "failed"
+    val heading = "$done of ${steps.size} done · $title"
+    val line = buildString {
+      append("Step ${now.n} ${phase(now)}: ${now.goal}")
+      if (failedNow && !now.error.isNullOrBlank()) append(" (${now.error})")
+    }
+    val inbox = NotificationCompat.InboxStyle().setBigContentTitle(heading)
+    steps.takeLast(6).forEach { inbox.addLine("${mark(it)}  ${it.goal}") }
+    if (steps.size > 6) inbox.setSummaryText("${steps.size - 6} earlier steps")
+    val b = NotificationCompat.Builder(ctx, CHANNEL_PROGRESS)
+      .setSmallIcon(icon(ctx))
+      .setContentTitle(heading)
+      .setContentText(line)
+      .setStyle(inbox)
+      .setSubText(project.ifBlank { null })
+      .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+      .setOnlyAlertOnce(!failedNow)
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setPublicVersion(
+        NotificationCompat.Builder(ctx, CHANNEL_PROGRESS)
+          .setSmallIcon(icon(ctx))
+          .setContentTitle(heading)
+          .setSubText(project.ifBlank { null })
+          .build(),
+      )
+      .setAutoCancel(true)
+      .setContentIntent(openChat(ctx, scheme, leaderId))
+    if (steps.any { working(it) || it.status == "queued" }) b.setProgress(steps.size, done, false)
+    notify(ctx, updateId(leaderId), b)
   }
 
   /** Takes a question away once it's answered (anywhere) or no longer waits. */
@@ -261,7 +332,7 @@ object Notifier {
     if (Build.VERSION.SDK_INT >= 26 && m.getNotificationChannel(CHANNEL_EVENTS)?.importance == NotificationManager.IMPORTANCE_NONE) return false
     val b = NotificationCompat.Builder(ctx, CHANNEL_EVENTS)
       .setSmallIcon(icon(ctx))
-      .setContentTitle("Test · Done")
+      .setContentTitle("Done · Test")
       .setContentText("This is how Relay tells you a task finished.")
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)
@@ -273,7 +344,7 @@ object Notifier {
     }
   }
 
-  /** "Morning summary · Done": the task's name and how it ended. */
+  /** "Done · Morning summary": how it ended, then the task's name. */
   fun heading(name: String, status: String): String {
     val label = when (status) {
       "done" -> "Done"
@@ -284,7 +355,7 @@ object Notifier {
       "question" -> "Question"
       else -> status
     }
-    return "${name.ifBlank { "A chat" }} · $label"
+    return "$label · ${name.ifBlank { "A chat" }}"
   }
 
   /** The body when Relay on the PC sent no summary (an older version). */

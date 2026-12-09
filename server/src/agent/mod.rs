@@ -1055,6 +1055,11 @@ impl AgentManager {
             .ok()
             .flatten();
         let name = task.clone().filter(|n| !n.trim().is_empty()).unwrap_or(title);
+        // A worker's result reaches the phone through its task leader's
+        // steps notification; a "Done" of its own for every step is noise.
+        if session.kind == leader::KIND_WORKER {
+            return;
+        }
         // The agent's own "done" note says what came of it, in its words.
         if let Some((custom, message)) = done_note {
             let name = custom.unwrap_or(name);
@@ -1090,10 +1095,12 @@ impl AgentManager {
             .find(|m| m.role == "assistant" && !m.content.trim().is_empty())?
             .content
             .clone();
-        let fallback = push::short_summary(&answer);
-        if !is_task {
-            return fallback;
+        // A short, plain answer fits in the notification whole: no need to
+        // open the app for it.
+        if !is_task && let Some(whole) = push::whole_answer(&answer) {
+            return Some(whole);
         }
+        let fallback = push::short_summary(&answer);
         let question = history
             .iter()
             .rev()
@@ -1117,7 +1124,9 @@ impl AgentManager {
             push::short_summary(raw)
         }
         .await;
-        written.or(fallback)
+        let brief = written.or(fallback)?;
+        // A long chat answer: say it's ready, and what it comes to.
+        Some(if is_task { brief } else { format!("{}{brief}", push::READY_PREFIX) })
     }
 
     async fn agent_loop(
