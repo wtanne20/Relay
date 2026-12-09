@@ -1616,16 +1616,23 @@ async fn files_are_stored_and_their_text_goes_to_the_model() {
 #[tokio::test]
 async fn the_model_loads_only_when_a_chat_needs_it() {
     let h = Harness::launch(Default::default(), "").await;
-    // Nothing is loaded until a chat is opened or a prompt is sent.
+    // Nothing is loaded until a prompt is sent.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(h.get("/model").await["state"], "idle");
     let s = h.get("/settings").await;
     assert_eq!(s["settings"]["llama"]["idle_unload_minutes"], 15);
 
-    // A prompt loads it, and the task waits for it.
+    // Opening a chat doesn't load it.
     let (st, v) = h.post("/projects/chats/sessions", json!({})).await;
     assert_eq!(st, 201, "{v}");
     let sid = v["session"]["id"].as_str().expect("id").to_string();
+    let mut ws = h.ws(&sid).await;
+    assert_eq!(ws.next().await["type"], "hello");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.get("/model").await["state"], "idle");
+    drop(ws);
+
+    // A prompt loads it, and the task waits for it.
     let (st, v) = h
         .post(
             &format!("/sessions/{sid}/prompt"),

@@ -76,7 +76,7 @@ export function ModelStatusBar({
     } else if (status.state === 'idle') {
       icon = 'power-sleep';
       title = 'Model unloaded';
-      detail = `${name} loads when you open a chat`;
+      detail = `${name} loads when you send a message`;
     } else if (status.state === 'starting') {
       tone = { bg: m3.primaryContainer, fg: m3.onPrimaryContainer };
       busy = true;
