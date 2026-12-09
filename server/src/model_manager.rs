@@ -908,6 +908,22 @@ impl Supervisor {
         if self.no_mtp.contains(&self.cfg.model_path) {
             args = without_mtp(&args);
         }
+        // A model bigger than the GPU runs part of itself from system memory.
+        // Memory-mapped, those weights are fetched from the model file as
+        // they are needed, and once Windows drops the file from its cache
+        // (a reboot, memory pressure) every token waits on the disk: on a
+        // hard drive that is 10 tok/s instead of 150. Read it into RAM once.
+        let model_mib =
+            std::fs::metadata(&self.cfg.model_path).map_or(0, |m| m.len() / (1024 * 1024));
+        if let Some(why) = no_mmap_reason(
+            &args,
+            model_mib,
+            self.hardware.total_vram_mb(),
+            available_ram_mib(),
+        ) {
+            tracing::info!("loading the model into RAM (--no-mmap): {why}");
+            args.push("--no-mmap".into());
+        }
         // A vision file next to the model lets it read pictures.
         let mut mmproj_mib = 0;
         if !args
@@ -1002,6 +1018,38 @@ impl Supervisor {
         }
         Ok(child)
     }
+}
+
+/// System memory free for new use, in MiB (0 if unknown).
+fn available_ram_mib() -> u64 {
+    let Ok(mut sys) = sysinfo::System::new() else {
+        return 0;
+    };
+    sys.refresh_memory();
+    sys.available_memory() / (1024 * 1024)
+}
+
+/// RAM to leave for everything else after reading the model in, in MiB.
+const RAM_SPARE_MIB: u64 = 8 * 1024;
+
+/// Why llama-server should read the model into RAM instead of mapping it,
+/// or None to leave llama.cpp's default. Only when part of the model will
+/// run from system memory (it is bigger than the GPU, or there is no GPU),
+/// the person hasn't chosen either way, and the whole file fits in free RAM
+/// with room to spare.
+fn no_mmap_reason(args: &[String], model_mib: u64, vram_mib: u64, free_ram_mib: u64) -> Option<String> {
+    if args.iter().any(|a| matches!(a.as_str(), "--mmap" | "--no-mmap" | "--mlock")) {
+        return None;
+    }
+    if model_mib == 0 || (vram_mib > 0 && model_mib < vram_mib) {
+        return None;
+    }
+    if free_ram_mib < model_mib + RAM_SPARE_MIB {
+        return None;
+    }
+    Some(format!(
+        "the model ({model_mib} MiB) is bigger than the GPU ({vram_mib} MiB), and {free_ram_mib} MiB of RAM is free"
+    ))
 }
 
 /// llama.cpp's default --fit margin, in MiB.
@@ -1270,6 +1318,22 @@ mod tests {
         );
         let args = lines(&["--spec-type=draft-mtp", "-c", "10"]);
         assert_eq!(without_mtp(&args), lines(&["-c", "10"]));
+    }
+
+    #[test]
+    fn reads_a_model_bigger_than_the_gpu_into_ram() {
+        let none: Vec<String> = Vec::new();
+        // 35.6 GB model, 32 GB card, 90 GB free: read it in.
+        assert!(no_mmap_reason(&none, 35_580, 32_607, 90_000).is_some());
+        // Fits on the GPU: mapping costs nothing after the load.
+        assert!(no_mmap_reason(&none, 21_000, 32_607, 90_000).is_none());
+        // Not enough RAM to hold it: keep mapping.
+        assert!(no_mmap_reason(&none, 35_580, 32_607, 40_000).is_none());
+        // No GPU at all: all of it runs from RAM.
+        assert!(no_mmap_reason(&none, 5_000, 0, 16_000).is_some());
+        // The person's own choice wins.
+        assert!(no_mmap_reason(&lines(&["--mmap"]), 35_580, 32_607, 90_000).is_none());
+        assert!(no_mmap_reason(&lines(&["--mlock"]), 35_580, 32_607, 90_000).is_none());
     }
 
     #[test]
