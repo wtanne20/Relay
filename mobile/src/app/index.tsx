@@ -801,9 +801,10 @@ export default function Home() {
         onCreate={async (name, path, deviceId) => {
           const p = await client.createProject(name, path, deviceId);
           setAdding(false);
-          choose(p.id);
           emit('projects');
           load();
+          // Open the new project, just as clicking it in the list would.
+          open({ pathname: '/project/[id]', params: { id: p.id, name: p.name } });
         }}
       />
     </View>

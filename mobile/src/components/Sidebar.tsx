@@ -383,6 +383,8 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
           setAdding(false);
           setOpen((o) => ({ ...o, [p.id]: true }));
           emit('projects');
+          // Open the new project, just as clicking it in the sidebar would.
+          go({ pathname: '/project/[id]', params: { id: p.id, name: p.name } });
         }}
       />
     </View>

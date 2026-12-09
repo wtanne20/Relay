@@ -90,5 +90,10 @@ export const desktop = {
   unlink: () => invoke<void>('unlink'),
   serverStatus: () => invoke<ServerStatus>('server_status'),
   openDataFolder: () => invoke<void>('open_data_folder'),
+  /** Opens a web link in the computer's default browser. */
+  openUrl: (url: string) => invoke<void>('open_url', { url }),
+  /** Downloads a file from the Relay server into Downloads, shows it, and returns where it went. */
+  saveDownload: (url: string, token: string, filename: string) =>
+    invoke<string>('save_download', { url, token, filename }),
   quit: () => invoke<void>('quit'),
 };
