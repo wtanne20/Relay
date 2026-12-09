@@ -208,7 +208,7 @@ pub struct Notification {
     pub progress: Option<u8>,
 }
 
-/// The status word for a notification's title: "Morning summary · Done".
+/// The status word for a notification's title: "Done · Morning summary".
 pub fn status_label(status: &str) -> &str {
     match status {
         "done" => "Done",
@@ -221,23 +221,55 @@ pub fn status_label(status: &str) -> &str {
     }
 }
 
-/// The title of an update with its progress: "Backup · 40%".
+/// The title of an update with its progress: "40% · Backup".
 pub fn update_title(name: &str, progress: Option<u8>) -> String {
     match progress {
         Some(p) => {
             let name = name.trim();
             let name = if name.is_empty() { "A chat" } else { name };
-            format!("{name} · {p}%")
+            format!("{p}% · {name}")
         }
         None => notice_title(name, "update"),
     }
 }
 
-/// A notification's title: the task's name and how it ended.
+/// A notification's title: how it ended, then the task's name, so a
+/// title cut short on a phone still says what happened ("Done · Backup").
 pub fn notice_title(name: &str, status: &str) -> String {
     let name = name.trim();
     let name = if name.is_empty() { "A chat" } else { name };
-    format!("{name} · {}", status_label(status))
+    format!("{} · {name}", status_label(status))
+}
+
+/// Starts the body of a long answer's notification: the answer itself
+/// waits in the app, and the brief after this says what it comes to.
+pub const READY_PREFIX: &str = "Answer ready · ";
+
+/// A plain answer that fits in an expanded notification.
+pub const WHOLE_CHARS: usize = 280;
+
+/// The whole answer as notification text, when it is short and plain (no
+/// code, no tables, at most a few lines). None for anything longer, which
+/// gets a brief instead.
+pub fn whole_answer(text: &str) -> Option<String> {
+    let text = text.rsplit("</think>").next().unwrap_or(text);
+    if text.contains("```") || text.lines().any(|l| l.trim_start().starts_with('|')) {
+        return None;
+    }
+    if text.lines().filter(|l| !l.trim().is_empty()).count() > 4 {
+        return None;
+    }
+    let flat: String = text
+        .lines()
+        .map(|l| l.trim().trim_start_matches(['#', '>', '-', '*', '+', ' ']).trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !matches!(c, '*' | '`'))
+        .collect();
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!flat.is_empty() && flat.chars().count() <= WHOLE_CHARS).then_some(flat)
 }
 
 /// About two lines of a collapsed notification on a phone.
@@ -358,7 +390,7 @@ mod tests {
             progress: None,
         };
         let v = n.to_expo("ExponentPushToken[x]");
-        assert_eq!(v["title"], "Fix build · Done");
+        assert_eq!(v["title"], "Done · Fix build");
         assert_eq!(v["body"], "Relay");
         let keys: Vec<&String> = v["data"]
             .as_object()
@@ -380,7 +412,7 @@ mod tests {
             progress: None,
         };
         let v = n.to_expo("t");
-        assert_eq!(v["title"], "Fix build · Needs approval");
+        assert_eq!(v["title"], "Needs approval · Fix build");
         assert_eq!(v["categoryId"], "approval");
         assert_eq!(v["data"]["tool_call_id"], "call_1");
     }
@@ -398,7 +430,7 @@ mod tests {
             progress: None,
         };
         let v = n.to_expo("t");
-        assert_eq!(v["title"], "Backup · Question");
+        assert_eq!(v["title"], "Question · Backup");
         assert_eq!(v["body"], "Relay");
         assert_eq!(v["categoryId"], "question");
         assert_eq!(v["data"]["question_id"], "call_9");
@@ -406,16 +438,26 @@ mod tests {
         n.question_id = None;
         n.progress = Some(40);
         let v = n.to_expo("t");
-        assert_eq!(v["title"], "Backup · 40%");
+        assert_eq!(v["title"], "40% · Backup");
         assert_eq!(v["body"], "Relay");
-        assert_eq!(update_title("Backup", None), "Backup · Update");
+        assert_eq!(update_title("Backup", None), "Update · Backup");
     }
 
     #[test]
     fn titles() {
-        assert_eq!(notice_title("Morning summary", "done"), "Morning summary · Done");
-        assert_eq!(notice_title("Backup", "error"), "Backup · Failed");
-        assert_eq!(notice_title("  ", "stopped"), "A chat · Stopped");
+        assert_eq!(notice_title("Morning summary", "done"), "Done · Morning summary");
+        assert_eq!(notice_title("Backup", "error"), "Failed · Backup");
+        assert_eq!(notice_title("  ", "stopped"), "Stopped · A chat");
+    }
+
+    #[test]
+    fn short_plain_answers_go_in_whole() {
+        assert_eq!(whole_answer("Yes. Port 8766 is free."), Some("Yes. Port 8766 is free.".into()));
+        assert_eq!(whole_answer("**Paris** is the capital."), Some("Paris is the capital.".into()));
+        assert_eq!(whole_answer("Run this:\n```\nls\n```"), None);
+        assert_eq!(whole_answer(&"word ".repeat(80)), None);
+        assert_eq!(whole_answer("a\nb\nc\nd\ne"), None);
+        assert_eq!(whole_answer("<think>hmm</think>Done."), Some("Done.".into()));
     }
 
     #[test]

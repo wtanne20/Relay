@@ -409,6 +409,16 @@ const ReplyText = memo(function ReplyText({ text, live, writing }: { text: strin
   return <Markdown text={flowing ? trimPartialMarkdown(shown) : text} />;
 });
 
+function handoffOf(call: ToolCall, result: Message | undefined, running: boolean) {
+  let passed = false;
+  try {
+    passed = !!result && (JSON.parse(result.content) as { result?: string }).result === 'passed';
+  } catch {
+    // Not the checked result (an error, or no answer yet).
+  }
+  return { text: toolSummary(call, result, running), passed };
+}
+
 /** One run of work between pieces of text, folded into a line you can open. */
 function WorkGroup({
   parts,
@@ -430,9 +440,13 @@ function WorkGroup({
 }) {
   // Follows the work (open while it's going on, folded after) until tapped.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const open = userOpen ?? active;
+  // A lone step already reads in full on the folded line: opening it would say it twice.
+  const lone = parts.length === 1 && parts[0].kind === 'tool';
+  const open = userOpen ?? (active && !lone);
   const calls = parts.flatMap((p) => (p.kind === 'tool' ? [p.call] : []));
   const thoughts = parts.filter((p) => p.kind === 'thought');
+  // One step handed to a worker: its line names the step and how it went.
+  const handoff = calls.length === 1 && calls[0].name === 'delegate' ? handoffOf(calls[0], results.get(calls[0].id), running) : null;
   if (!active && !calls.length) {
     // Only thinking: the usual "Thought for 12s" row.
     const seconds = thoughts.reduce<number | undefined>(
@@ -454,11 +468,17 @@ function WorkGroup({
       >
         {active ? (
           <ActivityIndicator size="small" color={m3.primary} />
+        ) : handoff ? (
+          <Icon
+            name={handoff.passed ? 'check-circle-outline' : 'close-circle-outline'}
+            size={16}
+            color={handoff.passed ? m3.success : m3.error}
+          />
         ) : (
           <Icon name="check-circle-outline" size={16} color={m3.outline} />
         )}
         <Text style={[type.bodyMedium, styles.stepsText]} numberOfLines={1}>
-          {active ? status : stepsSummary(calls)}
+          {active ? status : handoff ? handoff.text : stepsSummary(calls)}
         </Text>
         {parts.length ? <Icon name={open ? 'chevron-up' : 'chevron-down'} size={18} color={m3.outline} /> : null}
       </Pressable>

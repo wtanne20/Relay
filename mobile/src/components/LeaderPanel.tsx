@@ -1,10 +1,11 @@
 import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { useClient } from '../lib/connection';
 import { loadFlag, saveFlag } from '../lib/storage';
 import type { Delegation, DelegationStatus } from '../lib/types';
+import { trayFrame } from './QuestionCard';
 import { m3, radius, space, type } from './theme';
 import { Icon, type IconName } from './ui';
 
@@ -19,15 +20,15 @@ export function isActive(d: Delegation): boolean {
 export function phaseLabel(d: Delegation): string {
   switch (d.status) {
     case 'queued':
-      return 'Waiting its turn';
+      return 'Waiting';
     case 'running':
-      return 'A worker is on it';
+      return 'Working';
     case 'checking':
-      return 'Relay is running the checks';
+      return 'Running checks';
     case 'verifying':
-      return 'Reviewing it against your words';
+      return 'Reviewing';
     case 'passed':
-      return 'Passed the checks and the review';
+      return 'Passed';
     case 'stopped':
       return 'Stopped';
     case 'failed':
@@ -53,6 +54,8 @@ function statusIcon(d: Delegation): { name: IconName; color: string } | null {
       return { name: 'close-circle', color: m3.error };
     case 'stopped':
       return { name: 'stop-circle-outline', color: m3.onSurfaceVariant };
+    case 'queued':
+      return { name: 'circle-outline', color: m3.outline };
     default:
       return null;
   }
@@ -121,7 +124,47 @@ export function useStepsShown(): [boolean, () => void] {
   return [shown, toggle];
 }
 
-/** A task leader's steps: what each worker is doing and how its result checked out. */
+/** Seconds since a time, ticking once a second while `on`. */
+function useElapsed(since: string, on: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!on) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [on]);
+  const t = Date.parse(since);
+  return Number.isNaN(t) ? 0 : Math.max(0, Math.floor((now - t) / 1000));
+}
+
+/** "42s", "3m 07s", "1h 04m". */
+function clock(s: number): string {
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
+/** The facts under a finished step: round, checks, review, files. */
+function factsOf(d: Delegation): string[] {
+  const checksPassed = d.checks.filter((c) => c.passed).length;
+  const facts: string[] = [];
+  if (d.round > 1) facts.push(`round ${d.round}`);
+  if (d.checks.length) facts.push(`${checksPassed}/${d.checks.length} checks`);
+  // A pass implies the review passed; only an odd review is worth the room.
+  if (d.verdict && d.verdict.verdict !== 'pass') facts.push(`review ${d.verdict.verdict}`);
+  if (d.report?.changed_files.length) {
+    const f = d.report.changed_files;
+    facts.push(f.length === 1 ? (f[0].split(/[\\/]/).pop() ?? f[0]) : `${f.length} files`);
+  }
+  return facts;
+}
+
+/**
+ * A task leader's steps, like a to-do list: one line per step with a tick,
+ * a spinner or an empty circle, the step a worker is on highlighted with
+ * how long it has been going, and a thin bar for how far along the whole
+ * task is. Folded, it is one line naming what is happening now.
+ */
 export function LeaderPanel({
   sessionId,
   running,
@@ -133,31 +176,51 @@ export function LeaderPanel({
   onHide: () => void;
 }) {
   const { list: all } = useDelegations(sessionId, running);
-  const [open, setOpen] = useState(true);
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
   if (!all.length) return null;
   // One row per step (worker chat), showing its latest round.
   const list = latestRounds(all);
   const passed = list.filter((d) => d.status === 'passed').length;
   const failed = list.filter((d) => d.status === 'failed').length;
   const active = list.find(isActive);
-  const parts = [`${passed} passed`];
-  if (failed) parts.push(`${failed} not done`);
-  if (active) parts.push('1 working');
+  // Open while work goes on; folded to its summary once everything is settled.
+  const open = userOpen ?? !!active;
+  const summary = [`${passed} of ${list.length} done`];
+  if (failed) summary.push(`${failed} not done`);
   return (
     <View style={styles.panel}>
       <View style={styles.headRow}>
         <Pressable
-          onPress={() => setOpen((o) => !o)}
-          style={styles.head}
+          onPress={() => setUserOpen(!open)}
+          style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.head, hovered && { backgroundColor: m3.hover }]}
           accessibilityRole="button"
-          accessibilityLabel={open ? 'Collapse the steps' : 'Expand the steps'}
+          accessibilityState={{ expanded: open }}
+          accessibilityLabel={`Steps: ${summary.join(', ')}${open ? '. Collapse' : '. Expand'}`}
         >
-          <Icon name="sitemap-outline" size={18} color={m3.primary} />
-          <Text style={[type.titleSmall, styles.headTitle]}>Steps</Text>
-          <Text style={[type.bodySmall, styles.headSub]} numberOfLines={1}>
-            {parts.join(' · ')}
-          </Text>
-          <Icon name={open ? 'chevron-down' : 'chevron-up'} size={20} color={m3.onSurfaceVariant} />
+          {active ? (
+            <ActivityIndicator size={14} color={m3.primary} />
+          ) : (
+            <Icon
+              name={failed ? 'alert-circle-outline' : 'check-circle-outline'}
+              size={18}
+              color={failed ? m3.error : m3.success}
+            />
+          )}
+          {!open && active ? (
+            <Text style={[type.bodyMedium, styles.headNow]} numberOfLines={1}>
+              <Text style={{ color: m3.primary }}>
+                Step {active.step} of {list.length} ·{' '}
+              </Text>
+              {active.brief.goal}
+            </Text>
+          ) : (
+            <Text style={[type.bodyMedium, styles.headNow]} numberOfLines={1}>
+              <Text style={styles.headTitle}>Steps</Text>
+              <Text style={{ color: m3.onSurfaceVariant }}>  {summary.join(' · ')}</Text>
+            </Text>
+          )}
+          <Segments list={list} />
+          <Icon name={open ? 'chevron-down' : 'chevron-up'} size={18} color={m3.onSurfaceVariant} />
         </Pressable>
         <Pressable
           onPress={onHide}
@@ -167,13 +230,13 @@ export function LeaderPanel({
           accessibilityLabel="Hide the steps panel"
           accessibilityHint="Bring it back with the steps button at the top"
         >
-          <Icon name="close" size={18} color={m3.onSurfaceVariant} />
+          <Icon name="close" size={16} color={m3.outline} />
         </Pressable>
       </View>
       {open ? (
         <ScrollView style={styles.scroll} contentContainerStyle={styles.rows}>
           {list.map((d) => (
-            <StepRow key={d.id} d={d} n={d.step} />
+            <StepRow key={d.id} d={d} />
           ))}
         </ScrollView>
       ) : null}
@@ -181,50 +244,82 @@ export function LeaderPanel({
   );
 }
 
-function StepRow({ d, n }: { d: Delegation; n: number }) {
+/** One short bar per step, coloured by how it went. */
+function Segments({ list }: { list: Delegation[] }) {
+  return (
+    <View style={styles.segments} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      {list.map((d) => (
+        <View
+          key={d.id}
+          style={[
+            styles.segment,
+            {
+              backgroundColor:
+                d.status === 'passed'
+                  ? m3.success
+                  : d.status === 'failed'
+                    ? m3.error
+                    : isActive(d) && d.status !== 'queued'
+                      ? m3.primary
+                      : m3.surfaceContainerHighest,
+            },
+          ]}
+        />
+      ))}
+    </View>
+  );
+}
+
+function StepRow({ d }: { d: Delegation }) {
+  // On a phone the whole row is the button; the arrow only takes room from the text.
+  const wide = useWindowDimensions().width >= 600;
   const icon = statusIcon(d);
-  const checksPassed = d.checks.filter((c) => c.passed).length;
-  const facts: string[] = [];
-  if (d.round > 1) facts.push(`round ${d.round}`);
-  if (d.checks.length) facts.push(`${checksPassed}/${d.checks.length} checks`);
-  else facts.push(`${d.brief.done_when.length} checks`);
-  if (d.verdict) facts.push(d.verdict.verdict === 'pass' ? 'review passed' : `review ${d.verdict.verdict}`);
-  if (d.report?.changed_files.length) {
-    facts.push(d.report.changed_files.length === 1 ? d.report.changed_files[0] : `${d.report.changed_files.length} files`);
-  }
+  const working = isActive(d) && d.status !== 'queued';
+  const elapsed = useElapsed(d.created_at, working);
+  const settled = d.status === 'passed' || d.status === 'stopped';
   // A worker chat tidied away after its step passed has no title any more.
   const chat = d.worker_id && d.worker_title !== null ? d.worker_id : null;
-  if (!chat && d.worker_id) facts.push('chat deleted');
+  const facts = factsOf(d);
+  if (!chat && d.worker_id) facts.push('chat put away');
+  // Status first, so a cut-off line still says what is happening.
+  const sub = [working ? `${phaseLabel(d)} ${clock(elapsed)}` : phaseLabel(d), ...(d.status === 'passed' ? facts : [])].join(
+    ' · ',
+  );
   return (
     <Pressable
       onPress={() => chat && router.push({ pathname: '/session/[id]', params: { id: chat, title: d.worker_title ?? '' } })}
       disabled={!chat}
-      style={({ pressed }) => [styles.row, pressed && { backgroundColor: m3.pressed }]}
+      style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+        styles.row,
+        working && styles.rowActive,
+        (hovered || pressed) && chat ? { backgroundColor: pressed ? m3.pressed : m3.hover } : null,
+      ]}
       accessibilityRole="button"
-      accessibilityLabel={`Step ${n}: ${d.brief.goal}. ${phaseLabel(d)}`}
+      accessibilityLabel={`Step ${d.step}: ${d.brief.goal}. ${phaseLabel(d)}`}
       accessibilityHint={chat ? "Opens the worker's chat" : undefined}
     >
-      <View style={styles.rowIcon}>
-        {icon ? <Icon name={icon.name} size={20} color={icon.color} /> : <ActivityIndicator size={16} color={m3.primary} />}
-      </View>
-      <View style={styles.rowText}>
-        <Text style={[type.bodyMedium, { color: m3.onSurface }]} numberOfLines={2}>
-          {d.brief.goal}
-        </Text>
-        <Text
-          style={[
-            type.bodySmall,
-            { color: d.status === 'failed' ? m3.error : isActive(d) ? m3.primary : m3.onSurfaceVariant },
-          ]}
-          numberOfLines={2}
-        >
-          {phaseLabel(d)}
-        </Text>
-        <Text style={[type.bodySmall, styles.facts]} numberOfLines={1}>
-          {facts.join(' · ')}
-        </Text>
-      </View>
-      {chat ? <Icon name="chevron-right" size={18} color={m3.onSurfaceVariant} /> : null}
+      {({ hovered }: { pressed: boolean; hovered?: boolean }) => (
+        <>
+          <View style={styles.rowIcon}>
+            {icon ? <Icon name={icon.name} size={18} color={icon.color} /> : <ActivityIndicator size={14} color={m3.primary} />}
+          </View>
+          <View style={styles.rowText}>
+            <Text style={[type.bodyMedium, { color: settled ? m3.onSurfaceVariant : m3.onSurface }]} numberOfLines={2}>
+              {d.brief.goal}
+            </Text>
+            <Text
+              style={[
+                type.bodySmall,
+                { color: d.status === 'failed' ? m3.error : working ? m3.primary : m3.outline },
+              ]}
+              numberOfLines={d.status === 'failed' ? 2 : 1}
+            >
+              {sub}
+            </Text>
+          </View>
+          {chat && wide ? <Icon name="chevron-right" size={18} color={hovered ? m3.onSurfaceVariant : m3.outline} /> : null}
+        </>
+      )}
     </Pressable>
   );
 }
@@ -244,67 +339,78 @@ export function WorkerBanner({
   const icon = statusIcon(parent);
   return (
     <View style={styles.worker}>
-      {icon ? <Icon name={icon.name} size={18} color={icon.color} /> : <Icon name="sitemap-outline" size={18} color={m3.primary} />}
-      <View style={styles.rowText}>
-        <Text style={[type.labelLarge, { color: m3.onSurface }]}>
-          Step {parent.step} from the task leader{parent.round > 1 ? ` · round ${parent.round}` : ''}
-        </Text>
-        <Text style={[type.bodySmall, { color: m3.onSurfaceVariant }]} numberOfLines={2}>
-          {phaseLabel(parent)}
-        </Text>
+      <View style={styles.rowIcon}>
+        {icon ? <Icon name={icon.name} size={18} color={icon.color} /> : <ActivityIndicator size={14} color={m3.primary} />}
       </View>
+      <Text style={[type.bodyMedium, styles.headNow]} numberOfLines={1}>
+        <Text style={styles.headTitle}>
+          Step {parent.step}
+          {parent.round > 1 ? ` · round ${parent.round}` : ''}
+        </Text>
+        <Text style={{ color: parent.status === 'failed' ? m3.error : m3.onSurfaceVariant }}>  {phaseLabel(parent)}</Text>
+      </Text>
       <Pressable
         onPress={() => router.push({ pathname: '/session/[id]', params: { id: parent.leader_id, title: 'Task leader' } })}
-        style={styles.workerAction}
+        style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.workerAction, hovered && { backgroundColor: m3.hover }]}
         accessibilityRole="button"
         hitSlop={8}
       >
-        <Text style={[type.labelLarge, { color: m3.primary }]}>Open leader</Text>
+        <Text style={[type.labelLarge, { color: m3.primary }]}>Task leader</Text>
+        <Icon name="arrow-top-right" size={14} color={m3.primary} />
       </Pressable>
       <Pressable onPress={onHide} hitSlop={8} accessibilityRole="button" accessibilityLabel="Hide this banner">
-        <Icon name="close" size={18} color={m3.onSurfaceVariant} />
+        <Icon name="close" size={16} color={m3.outline} />
       </Pressable>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  panel: {
-    backgroundColor: m3.surfaceContainerLow,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: m3.outlineVariant,
-    marginHorizontal: space.md,
-    marginBottom: space.xs,
-    overflow: 'hidden',
-  },
+  panel: { ...trayFrame, overflow: 'hidden' },
   headRow: { flexDirection: 'row', alignItems: 'center', paddingRight: space.sm },
-  head: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.md, minHeight: 44 },
-  headTitle: { color: m3.onSurface },
-  headSub: { flex: 1, minWidth: 0, color: m3.onSurfaceVariant },
-  scroll: { maxHeight: 220 },
+  head: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    paddingLeft: space.md + 2,
+    paddingRight: space.sm,
+    minHeight: 44,
+  },
+  headTitle: { color: m3.onSurface, fontWeight: '500' },
+  headNow: { flex: 1, minWidth: 0, color: m3.onSurface },
+  segments: { flexDirection: 'row', gap: 3, flexShrink: 0 },
+  segment: { width: 14, height: 4, borderRadius: 2 },
+  scroll: { maxHeight: 280 },
   hide: { padding: 6 },
-  rows: { paddingBottom: space.xs },
+  rows: { paddingHorizontal: space.xs, paddingBottom: space.xs },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.md,
-    paddingHorizontal: space.md,
-    paddingVertical: space.sm,
+    gap: space.sm,
+    paddingHorizontal: space.sm + 2,
+    paddingVertical: 6,
+    borderRadius: radius.md,
   },
+  rowActive: { backgroundColor: m3.surfaceContainer },
   rowIcon: { width: 22, alignItems: 'center' },
-  rowText: { flex: 1, minWidth: 0, gap: 2 },
-  facts: { color: m3.onSurfaceVariant },
+  rowText: { flex: 1, minWidth: 0, gap: 1 },
   worker: {
+    ...trayFrame,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.md,
-    paddingHorizontal: space.md,
-    paddingVertical: space.sm,
-    marginHorizontal: space.md,
-    marginBottom: space.xs,
-    borderRadius: radius.lg,
-    backgroundColor: m3.surfaceContainerHigh,
+    gap: space.sm,
+    paddingLeft: space.md,
+    paddingRight: space.md,
+    minHeight: 44,
   },
-  workerAction: { paddingHorizontal: space.sm, paddingVertical: space.xs },
+  workerAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    borderRadius: radius.pill,
+  },
 });

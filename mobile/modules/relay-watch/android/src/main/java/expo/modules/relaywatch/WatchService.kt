@@ -82,7 +82,8 @@ class WatchService : Service() {
   }
 
   /** [updated] is the PC's last change to the chat, as Relay writes times. */
-  private data class Chat(val status: String, val title: String, val project: String, val updated: String = "")
+  /** [kind] is "leader" or "worker" for a task leader's chats, else empty. */
+  private data class Chat(val status: String, val title: String, val project: String, val updated: String = "", val kind: String = "")
 
   /** A finished chat whose notification waits for its summary. */
   private data class Waiting(val status: String, val until: Long)
@@ -102,6 +103,8 @@ class WatchService : Service() {
   private val sockets = HashMap<String, WebSocket>()
   private val approvals = HashSet<String>()
   private val waiting = HashMap<String, Waiting>()
+  /** Each task leader's steps (by step number, latest round), for its steps notification. */
+  private val steps = HashMap<String, java.util.TreeMap<Int, Notifier.Step>>()
   /** Approval notifications still showing: tool call id -> notification id. */
   private val asking = HashMap<String, Int>()
   private var idlePolls = 0
@@ -254,7 +257,7 @@ class WatchService : Service() {
         val s = list.optJSONObject(i) ?: continue
         val id = s.optString("id")
         if (id.isEmpty()) continue
-        val now = Chat(s.optString("status"), s.optString("title"), s.optString("project_name"), s.optString("updated_at"))
+        val now = Chat(s.optString("status"), s.optString("title"), s.optString("project_name"), s.optString("updated_at"), s.optString("kind"))
         val before = chats[id]
         if (before?.status == "running" && now.status != "running") finished.add(id to now)
         chats[id] = now
@@ -267,6 +270,9 @@ class WatchService : Service() {
   /** Waits for Relay's summary of a chat that just finished (see [summaries]). */
   private fun finish(id: String, status: String) {
     synchronized(lock) {
+      // A worker's result shows in its leader's steps notification instead.
+      if (chats[id]?.kind == "worker") return
+      if (status != "running") steps.remove(id)
       waiting[id] = Waiting(status, System.currentTimeMillis() + SUMMARY_WAIT_MS)
     }
   }
@@ -347,6 +353,10 @@ class WatchService : Service() {
           }
           "question" -> {
             ask(id, ev.optJSONObject("question"))
+            null
+          }
+          "delegation" -> {
+            ev.optJSONObject("delegation")?.let { step(id, it) }
             null
           }
           "question_answered" -> {
@@ -431,6 +441,20 @@ class WatchService : Service() {
         .addAction(0, "Allow", decideIntent(id, call, "approve", nid))
       synchronized(lock) { asking[call] = nid }
     }
+  }
+
+  /** A task leader's step moved: one notification shows all its steps. */
+  private fun step(leaderId: String, d: JSONObject) {
+    val n = d.optInt("step", 0)
+    if (n <= 0) return
+    val goal = d.optJSONObject("brief")?.optString("goal").orEmpty()
+    val st = Notifier.Step(n, d.optString("status"), goal, d.optString("error").takeIf { !d.isNull("error") })
+    val (c, list) = synchronized(lock) {
+      val m = steps.getOrPut(leaderId) { java.util.TreeMap() }
+      m[n] = st
+      (chats[leaderId] ?: Chat("running", "", "")) to m.values.toList()
+    }
+    Notifier.tellSteps(this, scheme, leaderId, c.project, c.title.ifBlank { "Task leader" }, list)
   }
 
   /** Shows a question from the agent, with its quick replies. */
