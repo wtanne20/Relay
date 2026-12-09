@@ -908,22 +908,22 @@ impl Supervisor {
         if self.no_mtp.contains(&self.cfg.model_path) {
             args = without_mtp(&args);
         }
-        // A model bigger than the GPU runs part of itself from system memory.
-        // Memory-mapped, those weights are fetched from the model file as
-        // they are needed, and once Windows drops the file from its cache
-        // (a reboot, memory pressure) every token waits on the disk: on a
-        // hard drive that is 10 tok/s instead of 150. Read it into RAM once.
+        // Parts of a model always run from system memory: whatever doesn't
+        // fit on the GPU, and big lookup tables such as Qwen4's per-layer
+        // embeddings, which llama.cpp reads row by row as tokens need them.
+        // Memory-mapped (llama.cpp's default), those reads go to the model
+        // file once the OS drops it from its cache, after a reboot or under
+        // memory pressure: from a hard drive that is 10 tok/s instead of 150.
+        // So read the model into RAM once when it fits there.
         let model_mib =
             std::fs::metadata(&self.cfg.model_path).map_or(0, |m| m.len() / (1024 * 1024));
-        if let Some(why) = no_mmap_reason(
-            &args,
-            model_mib,
-            self.hardware.total_vram_mb(),
-            available_ram_mib(),
-        ) {
-            tracing::info!("loading the model into RAM (--no-mmap): {why}");
-            args.push("--no-mmap".into());
-        }
+        let load_into_ram = match into_ram_reason(&args, model_mib, available_ram_mib()) {
+            Some(why) => {
+                tracing::info!("reading the model into RAM instead of mapping it: {why}");
+                true
+            }
+            None => false,
+        };
         // A vision file next to the model lets it read pictures.
         let mut mmproj_mib = 0;
         if !args
@@ -995,6 +995,9 @@ impl Supervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if load_into_ram {
+            cmd.envs(INTO_RAM_ENV.iter().copied());
+        }
         if let Some(dir) = exe.parent() {
             // So CUDA/ggml DLLs next to the exe are found.
             cmd.current_dir(dir);
@@ -1032,23 +1035,44 @@ fn available_ram_mib() -> u64 {
 /// RAM to leave for everything else after reading the model in, in MiB.
 const RAM_SPARE_MIB: u64 = 8 * 1024;
 
+/// Flags with which the person has chosen how the model is loaded.
+const LOAD_FLAGS: &[&str] = &[
+    "--mmap",
+    "--no-mmap",
+    "--mlock",
+    "--load-mode",
+    "-lm",
+    "--lazy-mode",
+    "-lzm",
+    "--direct-io",
+    "--no-direct-io",
+];
+
+/// The environment that has llama-server read the model into RAM instead
+/// of mapping it. llama.cpp renamed the setting (--no-mmap became
+/// --load-mode) and each build refuses the flag it doesn't know, but ignores
+/// an environment variable it doesn't know, so these work with either.
+/// Lazy mode, which reads big tensors from disk on demand, needs mapping;
+/// it is turned off outright so no build falls back to it.
+pub const INTO_RAM_ENV: &[(&str, &str)] = &[
+    ("LLAMA_ARG_LOAD_MODE", "none"),
+    ("LLAMA_ARG_LAZY_MODE", "off"),
+    ("LLAMA_ARG_NO_MMAP", "1"),
+];
+
 /// Why llama-server should read the model into RAM instead of mapping it,
-/// or None to leave llama.cpp's default. Only when part of the model will
-/// run from system memory (it is bigger than the GPU, or there is no GPU),
-/// the person hasn't chosen either way, and the whole file fits in free RAM
-/// with room to spare.
-fn no_mmap_reason(args: &[String], model_mib: u64, vram_mib: u64, free_ram_mib: u64) -> Option<String> {
-    if args.iter().any(|a| matches!(a.as_str(), "--mmap" | "--no-mmap" | "--mlock")) {
-        return None;
-    }
-    if model_mib == 0 || (vram_mib > 0 && model_mib < vram_mib) {
-        return None;
-    }
-    if free_ram_mib < model_mib + RAM_SPARE_MIB {
+/// or None to leave llama.cpp's default: when the person hasn't chosen how
+/// it loads, and the whole file fits in free RAM with room to spare.
+fn into_ram_reason(args: &[String], model_mib: u64, free_ram_mib: u64) -> Option<String> {
+    let chosen = args.iter().any(|a| {
+        let flag = a.split('=').next().unwrap_or(a);
+        LOAD_FLAGS.contains(&flag)
+    });
+    if chosen || model_mib == 0 || free_ram_mib < model_mib + RAM_SPARE_MIB {
         return None;
     }
     Some(format!(
-        "the model ({model_mib} MiB) is bigger than the GPU ({vram_mib} MiB), and {free_ram_mib} MiB of RAM is free"
+        "the model is {model_mib} MiB and {free_ram_mib} MiB of RAM is free"
     ))
 }
 
@@ -1321,19 +1345,30 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_model_bigger_than_the_gpu_into_ram() {
+    fn reads_the_model_into_ram_when_it_fits() {
         let none: Vec<String> = Vec::new();
-        // 35.6 GB model, 32 GB card, 90 GB free: read it in.
-        assert!(no_mmap_reason(&none, 35_580, 32_607, 90_000).is_some());
-        // Fits on the GPU: mapping costs nothing after the load.
-        assert!(no_mmap_reason(&none, 21_000, 32_607, 90_000).is_none());
-        // Not enough RAM to hold it: keep mapping.
-        assert!(no_mmap_reason(&none, 35_580, 32_607, 40_000).is_none());
-        // No GPU at all: all of it runs from RAM.
-        assert!(no_mmap_reason(&none, 5_000, 0, 16_000).is_some());
-        // The person's own choice wins.
-        assert!(no_mmap_reason(&lines(&["--mmap"]), 35_580, 32_607, 90_000).is_none());
-        assert!(no_mmap_reason(&lines(&["--mlock"]), 35_580, 32_607, 90_000).is_none());
+        // 35.6 GB model, 90 GB free: read it in.
+        assert!(into_ram_reason(&none, 35_580, 90_000).is_some());
+        // Not enough RAM to hold it with room to spare: keep mapping.
+        assert!(into_ram_reason(&none, 35_580, 40_000).is_none());
+        assert!(into_ram_reason(&none, 0, 90_000).is_none());
+        // The person's own choice wins, in either spelling.
+        for args in [
+            &["--mmap"][..],
+            &["--no-mmap"],
+            &["--mlock"],
+            &["--load-mode", "mmap"],
+            &["-lm", "mlock"],
+            &["--load-mode=dio"],
+            &["--lazy-mode", "on"],
+        ] {
+            assert!(
+                into_ram_reason(&lines(args), 35_580, 90_000).is_none(),
+                "{args:?}"
+            );
+        }
+        // Other flags don't count as a choice.
+        assert!(into_ram_reason(&lines(&["-np", "1"]), 35_580, 90_000).is_some());
     }
 
     #[test]
