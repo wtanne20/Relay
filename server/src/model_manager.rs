@@ -917,13 +917,10 @@ impl Supervisor {
         // So read the model into RAM once when it fits there.
         let model_mib =
             std::fs::metadata(&self.cfg.model_path).map_or(0, |m| m.len() / (1024 * 1024));
-        let load_into_ram = match into_ram_reason(&args, model_mib, available_ram_mib()) {
-            Some(why) => {
-                tracing::info!("reading the model into RAM instead of mapping it: {why}");
-                true
-            }
-            None => false,
-        };
+        let into_ram = into_ram_env(&args, model_mib, available_ram_mib());
+        if !into_ram.is_empty() {
+            tracing::info!("keeping the model in RAM ({model_mib} MiB): {into_ram:?}");
+        }
         // A vision file next to the model lets it read pictures.
         let mut mmproj_mib = 0;
         if !args
@@ -995,9 +992,7 @@ impl Supervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if load_into_ram {
-            cmd.envs(INTO_RAM_ENV.iter().copied());
-        }
+        cmd.envs(into_ram.iter().copied());
         if let Some(dir) = exe.parent() {
             // So CUDA/ggml DLLs next to the exe are found.
             cmd.current_dir(dir);
@@ -1035,45 +1030,56 @@ fn available_ram_mib() -> u64 {
 /// RAM to leave for everything else after reading the model in, in MiB.
 const RAM_SPARE_MIB: u64 = 8 * 1024;
 
-/// Flags with which the person has chosen how the model is loaded.
+/// Flags with which the person has chosen how the model file is read.
 const LOAD_FLAGS: &[&str] = &[
     "--mmap",
     "--no-mmap",
     "--mlock",
     "--load-mode",
     "-lm",
-    "--lazy-mode",
-    "-lzm",
     "--direct-io",
     "--no-direct-io",
 ];
 
-/// The environment that has llama-server read the model into RAM instead
-/// of mapping it. llama.cpp renamed the setting (--no-mmap became
-/// --load-mode) and each build refuses the flag it doesn't know, but ignores
-/// an environment variable it doesn't know, so these work with either.
-/// Lazy mode, which reads big tensors from disk on demand, needs mapping;
-/// it is turned off outright so no build falls back to it.
-pub const INTO_RAM_ENV: &[(&str, &str)] = &[
-    ("LLAMA_ARG_LOAD_MODE", "none"),
-    ("LLAMA_ARG_LAZY_MODE", "off"),
-    ("LLAMA_ARG_NO_MMAP", "1"),
-];
+/// Flags with which the person has chosen whether big tensors are read
+/// from disk on demand.
+const LAZY_FLAGS: &[&str] = &["--lazy-mode", "-lzm"];
 
-/// Why llama-server should read the model into RAM instead of mapping it,
-/// or None to leave llama.cpp's default: when the person hasn't chosen how
-/// it loads, and the whole file fits in free RAM with room to spare.
-fn into_ram_reason(args: &[String], model_mib: u64, free_ram_mib: u64) -> Option<String> {
-    let chosen = args.iter().any(|a| {
-        let flag = a.split('=').next().unwrap_or(a);
-        LOAD_FLAGS.contains(&flag)
-    });
-    if chosen || model_mib == 0 || free_ram_mib < model_mib + RAM_SPARE_MIB {
-        return None;
+/// Read the model into RAM instead of mapping it. llama.cpp renamed the
+/// setting (--no-mmap became --load-mode) and each build refuses the flag
+/// it doesn't know, but ignores an environment variable it doesn't know,
+/// so these work with either.
+const LOAD_ENV: &[(&str, &str)] = &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")];
+
+/// Keep big tensors in RAM. llama.cpp's lazy mode otherwise leaves any
+/// tensor over 4 GiB on disk and reads its rows as tokens need them: for
+/// Qwen4's 13 GB per-layer embeddings, a disk read on every token. It is
+/// its own setting: reading the model in doesn't turn it off.
+const LAZY_ENV: &[(&str, &str)] = &[("LLAMA_ARG_LAZY_MODE", "off")];
+
+/// The environment that keeps the whole model in RAM, for each part the
+/// person hasn't chosen themselves, when the file fits in free RAM with
+/// room to spare. Empty to leave llama.cpp's defaults.
+fn into_ram_env(
+    args: &[String],
+    model_mib: u64,
+    free_ram_mib: u64,
+) -> Vec<(&'static str, &'static str)> {
+    if model_mib == 0 || free_ram_mib < model_mib + RAM_SPARE_MIB {
+        return Vec::new();
     }
-    Some(format!(
-        "the model is {model_mib} MiB and {free_ram_mib} MiB of RAM is free"
-    ))
+    let chosen = |flags: &[&str]| {
+        args.iter()
+            .any(|a| flags.contains(&a.split('=').next().unwrap_or(a)))
+    };
+    let mut env = Vec::new();
+    if !chosen(LOAD_FLAGS) {
+        env.extend_from_slice(LOAD_ENV);
+    }
+    if !chosen(LAZY_FLAGS) {
+        env.extend_from_slice(LAZY_ENV);
+    }
+    env
 }
 
 /// llama.cpp's default --fit margin, in MiB.
@@ -1345,30 +1351,43 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_model_into_ram_when_it_fits() {
+    fn keeps_the_model_in_ram_when_it_fits() {
+        let all: Vec<(&str, &str)> = [LOAD_ENV, LAZY_ENV].concat();
         let none: Vec<String> = Vec::new();
-        // 35.6 GB model, 90 GB free: read it in.
-        assert!(into_ram_reason(&none, 35_580, 90_000).is_some());
-        // Not enough RAM to hold it with room to spare: keep mapping.
-        assert!(into_ram_reason(&none, 35_580, 40_000).is_none());
-        assert!(into_ram_reason(&none, 0, 90_000).is_none());
-        // The person's own choice wins, in either spelling.
+        // 35.6 GB model, 90 GB free: read it in, lazy mode off.
+        assert_eq!(into_ram_env(&none, 35_580, 90_000), all);
+        assert_eq!(into_ram_env(&lines(&["-np", "1"]), 35_580, 90_000), all);
+        // Not enough RAM to hold it with room to spare: leave the defaults.
+        assert!(into_ram_env(&none, 35_580, 40_000).is_empty());
+        assert!(into_ram_env(&none, 0, 90_000).is_empty());
+        // The person's own load mode wins, but lazy mode still goes off.
         for args in [
             &["--mmap"][..],
             &["--no-mmap"],
             &["--mlock"],
-            &["--load-mode", "mmap"],
+            &["--load-mode", "none"],
             &["-lm", "mlock"],
             &["--load-mode=dio"],
-            &["--lazy-mode", "on"],
         ] {
-            assert!(
-                into_ram_reason(&lines(args), 35_580, 90_000).is_none(),
+            assert_eq!(
+                into_ram_env(&lines(args), 35_580, 90_000),
+                LAZY_ENV,
                 "{args:?}"
             );
         }
-        // Other flags don't count as a choice.
-        assert!(into_ram_reason(&lines(&["-np", "1"]), 35_580, 90_000).is_some());
+        // And their own lazy mode wins over ours.
+        assert_eq!(
+            into_ram_env(&lines(&["--lazy-mode", "on"]), 35_580, 90_000),
+            LOAD_ENV
+        );
+        assert!(
+            into_ram_env(
+                &lines(&["--load-mode", "mmap", "-lzm", "auto"]),
+                35_580,
+                90_000
+            )
+            .is_empty()
+        );
     }
 
     #[test]
