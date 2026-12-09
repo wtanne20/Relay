@@ -13,6 +13,8 @@
 //! - user text containing "steer me"  -> a reply that takes about a second
 //! - user text containing "write code" -> slowly writes a longer app.py
 //! - user text containing "edit code"  -> slowly edits app.py
+//! - a chat with a user text starting "loop:" -> list_dir(".") every time,
+//!   until Relay asks it to stop working, then a short answer
 //! - anything else                    -> echoes the prompt
 //! - a non-streaming request          -> a chat title, or a summary when
 //!   Relay asks for one, or a task's notification line, or a task
@@ -246,7 +248,16 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
         .filter(|m| m["role"] == "tool")
         .count();
     let edit = user_text.to_lowercase().starts_with("change");
-    if leading && edit && delegated == 0 {
+    // A model stuck in a loop: lists the folder again and again for as long
+    // as it is offered tools.
+    let looping = messages
+        .iter()
+        .any(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.starts_with("loop:")));
+    if looping && !user_text.starts_with("(Relay) Stop working") {
+        chunks.extend(tool_call_chunks(&format!("call_{n}"), "list_dir", &json!({"path": "."})));
+    } else if looping {
+        chunks.extend(text_chunks("Wrapped up: the folder listing never changed."));
+    } else if leading && edit && delegated == 0 {
         let quote: String = user_text.split(['.', '\n']).next().unwrap_or("").trim().chars().take(200).collect();
         chunks.push(chunk(json!({"reasoning_content": "Step 1 made hello.txt, so its worker carries on."}), None));
         chunks.extend(tool_call_chunks(

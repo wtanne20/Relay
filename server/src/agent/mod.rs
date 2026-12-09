@@ -4,6 +4,7 @@
 pub mod compact;
 pub mod leader;
 pub mod llm;
+pub mod repeat;
 pub mod route;
 
 use std::collections::{HashMap, HashSet};
@@ -1333,9 +1334,43 @@ impl AgentManager {
         let mut used_tools = false;
         let mut pictures: HashMap<String, String> = HashMap::new();
         let steer = self.steer_slot(&session.id);
-        while step < conf.agent.max_steps {
+        // A model that keeps making the same call, and why the run is being
+        // wound up (step limit or repeats), once it is: the model then gets
+        // a last turn or two to say what it found, instead of the work ending
+        // in a bare error. Its tools stay in the request, so the prompt cache
+        // still holds, but no call runs then except a worker's report.
+        let mut repeats = repeat::RepeatGuard::default();
+        let mut wrap_up: Option<String> = None;
+        let mut wrap_turns = 0;
+        loop {
             if cancel.is_cancelled() {
                 return Ok(LoopEnd::Stopped);
+            }
+            if wrap_up.is_none() {
+                let why = if step >= conf.agent.max_steps {
+                    Some(format!("it reached the limit of {} steps", conf.agent.max_steps))
+                } else if repeats.exhausted() {
+                    Some("the model kept repeating the same tool calls".to_string())
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    tracing::warn!(session = %session.id, step, "{why}; asking the model to wrap up");
+                    let note = NewMessage {
+                        role: CONTINUE_ROLE.into(),
+                        content: wrap_up_prompt(&why, session.kind == leader::KIND_WORKER),
+                        ..Default::default()
+                    };
+                    let saved = self.save(&session.id, note).await?;
+                    self.emit(&session.id, Event::Message { message: saved });
+                    wrap_up = Some(why);
+                }
+            }
+            if let Some(why) = &wrap_up {
+                if wrap_turns >= MAX_WRAP_TURNS {
+                    bail!("stopped because {why}");
+                }
+                wrap_turns += 1;
             }
             // Messages the user sent while the last step ran: the tool
             // results are all saved by now, so they go in after them.
@@ -1513,6 +1548,14 @@ impl AgentManager {
                 }
             }
 
+            if let Some(why) = &wrap_up
+                && follow_up.is_none()
+                && !stopped
+                && turn.tool_calls.is_empty()
+            {
+                turn.content.push_str(&format!("\n\n---\n*Relay: stopped early because {why}.*"));
+            }
+
             let model = Some(file_name(&self.model.status().model_path))
                 .filter(|n| !n.is_empty())
                 // A llama-server Relay didn't start, with no model set.
@@ -1573,6 +1616,7 @@ impl AgentManager {
             // the task paused until the user says "continue". Carry it on,
             // once per announcement, as long as tools ran since the last nudge.
             if turn.tool_calls.is_empty()
+                && wrap_up.is_none()
                 && used_tools
                 && nudges < MAX_NUDGES
                 && announces_next_step(&turn.content)
@@ -1617,7 +1661,51 @@ impl AgentManager {
                 // How this call got to run (or didn't), for the activity log.
                 let mut decision = AuditDecision::Auto;
                 let mut rule_id = None;
-                let output = if cancel.is_cancelled() {
+                // Calls that are not run at all: none is logged as activity.
+                let held = if cancel.is_cancelled() {
+                    None
+                } else if wrap_up.is_some() && call.name != leader::REPORT_TOOL {
+                    Some("not run: Relay has stopped tool use for this task. Reply now with what you found and did, without calling tools.".to_string())
+                } else {
+                    repeats.refuse(&call.name, &call.arguments)
+                };
+                if let Some(note) = held {
+                    tracing::info!(session = %session.id, tool = %call.name, "tool call held back: {note}");
+                    self.emit(
+                        &session.id,
+                        Event::ToolCall {
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                            arguments: call.arguments.clone(),
+                        },
+                    );
+                    let saved = self
+                        .save(
+                            &session.id,
+                            NewMessage {
+                                role: "tool".into(),
+                                content: note.clone(),
+                                tool_call_id: Some(call.id.clone()),
+                                tool_name: Some(call.name.clone()),
+                                is_error: true,
+                                ..Default::default()
+                            },
+                        )
+                        .await?;
+                    self.emit(
+                        &session.id,
+                        Event::ToolResult {
+                            tool_call_id: call.id.clone(),
+                            name: call.name.clone(),
+                            content: note,
+                            is_error: true,
+                            truncated: false,
+                        },
+                    );
+                    self.emit(&session.id, Event::Message { message: saved });
+                    continue;
+                }
+                let mut output = if cancel.is_cancelled() {
                     decision = AuditDecision::Stopped;
                     tools::ToolOutput {
                         content: "cancelled by user before running".into(),
@@ -1757,6 +1845,9 @@ impl AgentManager {
                     }
                 };
                 self.audit(session, project, call, decision, rule_id, output.is_error).await;
+                if !cancel.is_cancelled() && repeats.ran(&call.name, &call.arguments, &output.content) {
+                    output.content.push_str(repeat::SAME_RESULT_NOTE);
+                }
                 let truncated = output.content.chars().count() > EVENT_RESULT_CHARS;
                 self.emit(
                     &session.id,
@@ -1788,10 +1879,6 @@ impl AgentManager {
                 self.emit(&session.id, Event::Message { message: saved });
             }
         }
-        bail!(
-            "stopped after reaching the limit of {} steps",
-            conf.agent.max_steps
-        )
     }
 
     /// Runs a call: a task leader's delegate call, or [`Self::run_call`].
@@ -2703,6 +2790,20 @@ const LOOP_PRESENCE_PENALTY: f64 = 1.5;
 /// Relay's own "carry on" note after a cut-off reply. The model sees it as a
 /// user message; the chat shows it as a small marker.
 pub const CONTINUE_ROLE: &str = "continue";
+/// Turns the model gets to wind up a run that hit its step limit or kept
+/// repeating itself: one to answer, one more for a worker's report.
+const MAX_WRAP_TURNS: usize = 2;
+
+/// Relay's note that winds a run up.
+fn wrap_up_prompt(why: &str, worker: bool) -> String {
+    let finish = if worker {
+        "Call report now (status partial or blocked unless the goal is fully met), then stop."
+    } else {
+        "Reply now with what you found and did, what is still left to do, and anything you are unsure of."
+    };
+    format!("(Relay) Stop working on the task now: {why}. Don't call any more tools. {finish}")
+}
+
 /// How many times one run is carried on after a reply that only announced
 /// its next step.
 const MAX_NUDGES: usize = 6;
