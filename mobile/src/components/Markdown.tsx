@@ -1,9 +1,11 @@
 import { memo, useMemo, useState, type ReactNode } from 'react';
 import { router } from 'expo-router';
-import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { describeError } from '../lib/api';
+import { alert } from './Dialogs';
 import { useDownload } from '../lib/download';
+import { openLink } from '../lib/links';
 import { MockupCard, isMockup } from './Mockup';
 import { colors, radius, space } from './theme';
 import { Icon } from './ui';
@@ -167,7 +169,7 @@ export function parseBlocks(src: string): Block[] {
 }
 
 const INLINE =
-  /(`+)([\s\S]*?)\1|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*(?!\s)([^*\n]+?)\*|\b_(?!\s)([^_\n]+?)_\b|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()\]]+[^\s<>()\].,;:!?'"])/g;
+  /(`+)([\s\S]*?)\1|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*(?!\s)([^*\n]+?)\*|\b_(?!\s)([^_\n]+?)_\b|\[([^\]]+)\]\(<?(relay-download:\/\/[^)>]+|[^)\s]+)>?\)|(https?:\/\/[^\s<>()\]]+[^\s<>()\].,;:!?'"])/g;
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -197,21 +199,19 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       );
     } else if (m[7]) {
       const url = m[8];
-      out.push(
-        <Text
-          key={key}
-          style={styles.link}
-          onPress={() => {
-            if (/^https?:\/\//i.test(url)) Linking.openURL(url).catch(() => undefined);
-          }}
-        >
-          {m[7]}
-        </Text>,
-      );
+      if (/^relay-download:\/\//i.test(url)) {
+        out.push(<InlineDownload key={key} label={m[7]} path={downloadPath(url)} />);
+      } else {
+        out.push(
+          <Text key={key} style={styles.link} onPress={() => void openLink(url)} accessibilityRole="link">
+            {m[7]}
+          </Text>,
+        );
+      }
     } else if (m[9]) {
       const url = m[9];
       out.push(
-        <Text key={key} style={styles.link} onPress={() => Linking.openURL(url).catch(() => undefined)}>
+        <Text key={key} style={styles.link} onPress={() => void openLink(url)} accessibilityRole="link">
           {url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '')}
         </Text>,
       );
@@ -220,6 +220,57 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
   }
   if (last < text.length) out.push(text.slice(last));
   return out;
+}
+
+/** True when a run of text holds a link or a download link. */
+function hasLink(text: string): boolean {
+  return /\]\(|https?:\/\//i.test(text);
+}
+
+/**
+ * Whether text can be selectable. On Android a selectable Text swallows
+ * taps, so links inside it never open: text with a link stays tappable
+ * there instead (long-press copy still works on the whole message).
+ */
+function canSelect(text: string): boolean {
+  return Platform.OS !== 'android' || !hasLink(text);
+}
+
+/** The project path in a `relay-download://<path>` link. */
+function downloadPath(url: string): string {
+  const raw = url.replace(/^relay-download:\/\//i, '').trim();
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/** A download link inside a sentence or list item. */
+function InlineDownload({ label, path }: { label: string; path: string }) {
+  const dl = useDownload();
+  const [busy, setBusy] = useState(false);
+  if (!dl) return <Text>{label}</Text>;
+  return (
+    <Text
+      style={styles.link}
+      accessibilityRole="button"
+      onPress={async () => {
+        if (busy) return;
+        setBusy(true);
+        try {
+          const note = await dl.download(path);
+          if (note) alert('Downloaded', note);
+        } catch (e) {
+          alert("Couldn't download the file", describeError(e));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      {busy ? `${label} (downloading…)` : label}
+    </Text>
+  );
 }
 
 export function CodeBlock({ lang, text }: { lang: string; text: string }) {
@@ -245,7 +296,7 @@ function LinkButton({ label, url }: { label: string; url: string }) {
   }
   return (
     <Pressable
-      onPress={() => Linking.openURL(url).catch(() => undefined)}
+      onPress={() => void openLink(url)}
       style={({ pressed }) => [styles.linkButton, pressed && { backgroundColor: colors.surfaceRaised }]}
       accessibilityRole="link"
       accessibilityHint={host}
@@ -264,6 +315,7 @@ function DownloadButton({ label, path }: { label: string; path: string }) {
   const dl = useDownload();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   if (!dl) {
     // No project context (e.g. a plain chat): show the label, not a button.
     return (
@@ -279,8 +331,9 @@ function DownloadButton({ label, path }: { label: string; path: string }) {
           onPress={async () => {
             setBusy(true);
             setError(null);
+            setNote(null);
             try {
-              await dl.download(path);
+              setNote(await dl.download(path));
             } catch (e) {
               setError(describeError(e));
             } finally {
@@ -316,7 +369,40 @@ function DownloadButton({ label, path }: { label: string; path: string }) {
         ) : null}
       </View>
       {error ? <Text style={styles.downloadError}>{error}</Text> : null}
+      {note ? <Text style={styles.downloadNote}>{note}</Text> : null}
     </View>
+  );
+}
+
+interface LinkLineProps {
+  label: string;
+  url: string;
+}
+
+const DOWNLOAD_LINE = /^\[([^\]]+)\]\(<?(relay-download:\/\/[^)>]+)>?\)$/i;
+const WEB_LINE = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/i;
+
+/** The links in a paragraph made only of links, one per line; else null. */
+function linkLines(text: string): LinkLineProps[] | null {
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!lines.length) return null;
+  const out: LinkLineProps[] = [];
+  for (const l of lines) {
+    const m = l.match(DOWNLOAD_LINE) ?? l.match(WEB_LINE);
+    if (!m) return null;
+    out.push({ label: m[1], url: m[2] });
+  }
+  return out;
+}
+
+function LinkLine({ label, url }: LinkLineProps) {
+  return /^relay-download:\/\//i.test(url) ? (
+    <DownloadButton label={label} path={downloadPath(url)} />
+  ) : (
+    <LinkButton label={label} url={url} />
   );
 }
 
@@ -330,7 +416,7 @@ function ListItem({ text, k, color }: { text: string; k: string; color: string }
   const first = lines.findIndex((l) => SUB.test(l));
   if (first < 0) {
     return (
-      <Text selectable style={[styles.para, styles.listText, { color }]}>
+      <Text selectable={canSelect(text)} style={[styles.para, styles.listText, { color }]}>
         {renderInline(text, k)}
       </Text>
     );
@@ -345,14 +431,14 @@ function ListItem({ text, k, color }: { text: string; k: string; color: string }
   return (
     <View style={styles.listText}>
       {lead ? (
-        <Text selectable style={[styles.para, { color }]}>
+        <Text selectable={canSelect(lead)} style={[styles.para, { color }]}>
           {renderInline(lead, k)}
         </Text>
       ) : null}
       {subs.map((sub, j) => (
         <View key={`${k}-s${j}`} style={styles.listItem}>
           <Text style={[styles.para, styles.listMarker, { color: colors.textMuted }]}>◦</Text>
-          <Text selectable style={[styles.para, styles.listText, { color }]}>
+          <Text selectable={canSelect(sub)} style={[styles.para, styles.listText, { color }]}>
             {renderInline(sub, `${k}-s${j}`)}
           </Text>
         </View>
@@ -371,7 +457,7 @@ function Table({ head, rows, k, color }: { head: string[]; rows: string[][]; k: 
   });
   const cell = (t: string, key: string, bold: boolean, c: number) => (
     <View key={key} style={[styles.cell, { width: widths[c] }]}>
-      <Text selectable style={[styles.cellText, { color }, bold && styles.bold]}>
+      <Text selectable={canSelect(t)} style={[styles.cellText, { color }, bold && styles.bold]}>
         {renderInline(t, key)}
       </Text>
     </View>
@@ -411,7 +497,7 @@ const BlockView = memo(
         return (
           <Text
             key={key}
-            selectable
+            selectable={canSelect(b.text)}
             style={[styles.heading, { color, fontSize: HEADING_SIZE[Math.min(b.level, 4) - 1] }]}
           >
             {renderInline(b.text, key)}
@@ -422,7 +508,7 @@ const BlockView = memo(
       case 'quote':
         return (
           <View key={key} style={styles.quote}>
-            <Text selectable style={[styles.para, { color: colors.textMuted }]}>
+            <Text selectable={canSelect(b.text)} style={[styles.para, { color: colors.textMuted }]}>
               {renderInline(b.text, key)}
             </Text>
           </View>
@@ -443,13 +529,22 @@ const BlockView = memo(
       case 'table':
         return <Table key={key} head={b.head} rows={b.rows} k={key} color={color} />;
       case 'para': {
-        // A download link on its own line: [Download app.apk](relay-download://app.apk)
-        const dl = b.text.trim().match(/^\[([^\]]+)\]\(relay-download:\/\/([^)\s]+)\)$/i);
-        if (dl) return <DownloadButton key={key} label={dl[1]} path={dl[2]} />;
-        const only = b.text.trim().match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/i);
-        if (only) return <LinkButton key={key} label={only[1]} url={only[2]} />;
+        // Links on lines of their own become buttons, one per line:
+        // [Download app.apk](relay-download://app.apk)
+        // [Buy on Amazon](https://amazon.com/...)
+        const buttons = linkLines(b.text);
+        if (buttons) {
+          if (buttons.length === 1) return <LinkLine key={key} {...buttons[0]} />;
+          return (
+            <View key={key}>
+              {buttons.map((l, j) => (
+                <LinkLine key={`${key}-${j}`} {...l} />
+              ))}
+            </View>
+          );
+        }
         return (
-          <Text key={key} selectable style={[styles.para, { color }]}>
+          <Text key={key} selectable={canSelect(b.text)} style={[styles.para, { color }]}>
             {renderInline(b.text, key)}
           </Text>
         );
@@ -528,5 +623,6 @@ const styles = StyleSheet.create({
   downloadWrap: { alignItems: 'flex-start', gap: 2 },
   downloadRow: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
   downloadError: { color: colors.danger, fontSize: 13, paddingLeft: space.md },
+  downloadNote: { color: colors.textMuted, fontSize: 13, paddingLeft: space.md },
   cellText: { fontSize: 14, lineHeight: 20 },
 });

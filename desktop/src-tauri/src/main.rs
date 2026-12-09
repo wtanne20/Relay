@@ -199,6 +199,113 @@ fn open_data_folder(state: tauri::State<'_, Desktop>) -> Result<(), String> {
     Ok(())
 }
 
+/// Opens a web link in the computer's default browser. The window itself
+/// can't open new windows, so links in chats come through here.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://"))
+        || url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"')
+    {
+        return Err("only web links can be opened".into());
+    }
+    let result = if cfg!(windows) {
+        // Not through cmd: "&" in a link would end the command there.
+        std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).spawn()
+    } else {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    };
+    result.map(|_| ()).map_err(|e| format!("couldn't start the browser: {e}"))
+}
+
+/// Downloads a project file from the Relay server into the Downloads
+/// folder and shows it there. The window can't save files itself.
+/// Returns where the file went.
+#[tauri::command]
+async fn save_download(app: AppHandle, url: String, token: String, filename: String) -> Result<String, String> {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("not a Relay download link".into());
+    }
+    let resp = reqwest::Client::new()
+        .get(&url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("the download failed: {e}"))?;
+    let status = resp.status();
+    let bytes = resp.bytes().await.map_err(|e| format!("the download failed: {e}"))?;
+    if !status.is_success() {
+        let body = String::from_utf8_lossy(&bytes);
+        let msg = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+            .unwrap_or_else(|| format!("the download failed (HTTP {})", status.as_u16()));
+        return Err(msg);
+    }
+    let dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().home_dir())
+        .map_err(|e| format!("no Downloads folder: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let target = free_name(&dir, &safe_file_name(&filename));
+    std::fs::write(&target, &bytes).map_err(|e| format!("couldn't save {}: {e}", target.display()))?;
+    reveal(&target);
+    Ok(target.display().to_string())
+}
+
+/// The last part of a name, without characters Windows refuses.
+fn safe_file_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean: String = last
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"|?*"#.contains(c) { '_' } else { c })
+        .collect();
+    let clean = clean.trim().trim_matches('.').to_string();
+    if clean.is_empty() { "download".into() } else { clean }
+}
+
+/// `dir/name`, or `dir/name (2).ext` and so on when that's taken.
+fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    (2..)
+        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
+}
+
+/// Shows a saved file in the file manager.
+fn reveal(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    if let Some(dir) = path.parent() {
+        relay::setup::open_in_browser(dir);
+    }
+}
+
 /// Stops the server or link and exits.
 #[tauri::command]
 fn quit(app: AppHandle) {
@@ -310,6 +417,8 @@ fn main() {
             link_to_brain,
             unlink,
             open_data_folder,
+            open_url,
+            save_download,
             quit
         ])
         .setup(move |app| {
