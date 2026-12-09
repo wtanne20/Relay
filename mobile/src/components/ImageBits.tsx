@@ -1,9 +1,8 @@
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -16,7 +15,8 @@ import {
 
 import { useClient } from '../lib/connection';
 import type { ImageModel } from '../lib/images';
-import { useAuthedUri } from './Attachments';
+import { useAuthedUri } from '../lib/authedUri';
+import { MediaViewer, type MediaItem } from './MediaViewer';
 import { Sheet } from './Sheet';
 import { m3, radius, space, type } from './theme';
 import { Button, Icon, type IconName } from './ui';
@@ -39,66 +39,67 @@ export function StoredImage({
   return <Image source={source} style={style} resizeMode={resizeMode} accessibilityIgnoresInvertColors />;
 }
 
-/** Full-screen picture with actions along the bottom. */
+/**
+ * Full-screen picture with actions along the bottom. Given `names`, it
+ * flips through all of them, starting at `name`.
+ */
 export function PictureViewer({
   name,
+  names,
   onClose,
   actions,
 }: {
   name: string | null;
+  names?: string[];
   onClose: () => void;
-  actions?: { icon: IconName; label: string; onPress: () => void }[];
+  actions?: (name: string) => { icon: IconName; label: string; onPress: () => void }[];
 }) {
   const client = useClient();
-  const uri = useAuthedUri(client, name ?? '');
+  const list = useMemo(() => {
+    const all = names?.length ? names : name ? [name] : [];
+    return all.map((n, i): MediaItem => ({
+      kind: 'stored',
+      key: n,
+      name: n,
+      title: all.length > 1 ? `Picture ${i + 1}` : 'Picture',
+    }));
+  }, [names, name]);
+  const at = name ? list.findIndex((it) => it.key === name) : -1;
   return (
-    <Modal visible={!!name} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={styles.viewer}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close picture" />
-        {name ? <StoredImage name={name} style={styles.full} resizeMode="contain" /> : null}
-        <Pressable onPress={onClose} style={styles.close} accessibilityRole="button" accessibilityLabel="Close">
-          <Icon name="close" size={26} color="#fff" />
-        </Pressable>
-        <View style={styles.viewerActions}>
-          {Platform.OS === 'web' && uri ? (
-            <ViewerAction
-              icon="download"
-              label="Save"
-              onPress={() => {
-                const a = document.createElement('a');
-                a.href = uri;
-                a.download = name ?? 'picture.png';
-                a.click();
-              }}
-            />
-          ) : null}
-          {actions?.map((a) => (
-            <ViewerAction
-              key={a.label}
-              {...a}
-              onPress={() => {
-                onClose();
-                a.onPress();
-              }}
-            />
-          ))}
-        </View>
-      </View>
-    </Modal>
-  );
-}
-
-function ViewerAction({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      style={({ pressed }) => [styles.viewerAction, pressed && { opacity: 0.8 }]}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-    >
-      <Icon name={icon} size={20} color="#fff" />
-      <Text style={[type.labelLarge, { color: '#fff' }]}>{label}</Text>
-    </Pressable>
+    <MediaViewer
+      items={at >= 0 ? list : name ? [{ kind: 'stored', key: name, name, title: 'Picture' }] : []}
+      index={name ? Math.max(0, at) : null}
+      onClose={onClose}
+      actions={(item) => {
+        if (item.kind !== 'stored') return [];
+        const save =
+          Platform.OS === 'web' && client
+            ? [
+                {
+                  icon: 'download' as IconName,
+                  label: 'Save',
+                  keepOpen: true,
+                  onPress: () => {
+                    fetch(client.attachmentUrl(item.name), {
+                      headers: { Authorization: `Bearer ${client.creds.token}` },
+                    })
+                      .then((r) => r.blob())
+                      .then((blob) => {
+                        const url = URL.createObjectURL(blob);
+                        const el = document.createElement('a');
+                        el.href = url;
+                        el.download = item.name;
+                        el.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 10000);
+                      })
+                      .catch(() => undefined);
+                  },
+                },
+              ]
+            : [];
+        return [...save, ...(actions?.(item.name) ?? [])];
+      }}
+    />
   );
 }
 
@@ -199,27 +200,6 @@ export function ImageModelChip({ label, onPress }: { label: string; onPress: () 
 const styles = StyleSheet.create({
   grow: { flex: 1, minWidth: 0 },
   placeholder: { backgroundColor: m3.surfaceContainerHigh },
-  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.94)', alignItems: 'center', justifyContent: 'center' },
-  full: { width: '100%', height: '82%' },
-  close: { position: 'absolute', top: 28, right: 20, padding: space.sm },
-  viewerActions: {
-    position: 'absolute',
-    bottom: 32,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    gap: space.sm,
-    paddingHorizontal: space.lg,
-  },
-  viewerAction: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.sm,
-    height: 44,
-    paddingHorizontal: space.lg,
-    borderRadius: 22,
-    backgroundColor: 'rgba(255,255,255,0.14)',
-  },
   hint: { color: m3.onSurfaceVariant, marginBottom: space.md, lineHeight: 21 },
   option: {
     flexDirection: 'row',

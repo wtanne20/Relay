@@ -1,13 +1,14 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImagePicker from 'expo-image-picker';
-import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import type { RelayClient } from '../lib/api';
+import { useAuthedUri } from '../lib/authedUri';
 import { useClient } from '../lib/connection';
 import { formatBytes } from '../lib/format';
 import type { FileRef } from '../lib/types';
+import { MediaViewer, type MediaItem } from './MediaViewer';
 import { m3, radius, space, type } from './theme';
 import { Icon, IconButton, type IconName } from './ui';
 
@@ -336,41 +337,13 @@ export function MessageFiles({ files }: { files: FileRef[] }) {
   );
 }
 
-/** Loads a stored picture with the token (the web can't send headers with <img>). */
-export function useAuthedUri(client: RelayClient | null, name: string): string | null {
-  const [uri, setUri] = useState<string | null>(null);
-  const url = client ? client.attachmentUrl(name) : null;
-  const made = useRef<string | null>(null);
-  useEffect(() => {
-    if (!client || !url) return;
-    if (Platform.OS !== 'web') {
-      setUri(url);
-      return;
-    }
-    let alive = true;
-    fetch(url, { headers: { Authorization: `Bearer ${client.creds.token}` } })
-      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
-      .then((b) => {
-        if (!alive) return;
-        made.current = URL.createObjectURL(b);
-        setUri(made.current);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-      if (made.current) URL.revokeObjectURL(made.current);
-      made.current = null;
-    };
-  }, [client, url]);
-  return uri;
-}
+export { useAuthedUri } from '../lib/authedUri';
 
-/** A picture in a sent message; tap to see it full size. */
-export function MessagePicture({ name }: { name: string }) {
+/** A picture in a sent message; tap to see it full size and flip through the others. */
+export function MessagePicture({ name, onOpen }: { name: string; onOpen: () => void }) {
   const client = useClient();
   const uri = useAuthedUri(client, name);
   const [ratio, setRatio] = useState(4 / 3);
-  const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!uri || !client) return;
     const done = (w: number, h: number) => {
@@ -386,30 +359,37 @@ export function MessagePicture({ name }: { name: string }) {
         : { uri, headers: { Authorization: `Bearer ${client.creds.token}` } }
       : null;
   return (
+    <Pressable
+      onPress={onOpen}
+      disabled={!source}
+      accessibilityRole="imagebutton"
+      accessibilityLabel="Open picture"
+      style={[styles.picture, { aspectRatio: ratio }]}
+    >
+      {source ? <Image source={source} style={StyleSheet.absoluteFill} resizeMode="cover" /> : null}
+    </Pressable>
+  );
+}
+
+/** The pictures on a sent message, opening in the viewer together. */
+export function MessagePictures({ names }: { names: string[] }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const items = useMemo(
+    () =>
+      names.map((name, i): MediaItem => ({
+        kind: 'stored',
+        key: name,
+        name,
+        title: names.length > 1 ? `Picture ${i + 1}` : 'Picture',
+      })),
+    [names],
+  );
+  return (
     <>
-      <Pressable
-        onPress={() => setOpen(true)}
-        disabled={!source}
-        accessibilityRole="imagebutton"
-        accessibilityLabel="Open picture"
-        style={[styles.picture, { aspectRatio: ratio }]}
-      >
-        {source ? (
-          <Image
-            source={source}
-            style={StyleSheet.absoluteFill}
-            resizeMode="cover"
-          />
-        ) : null}
-      </Pressable>
-      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
-        <Pressable style={styles.viewer} onPress={() => setOpen(false)} accessibilityLabel="Close picture">
-          {source ? <Image source={source} style={styles.full} resizeMode="contain" /> : null}
-          <View style={styles.close}>
-            <Icon name="close" size={24} color="#fff" />
-          </View>
-        </Pressable>
-      </Modal>
+      {names.map((n, i) => (
+        <MessagePicture key={n} name={n} onOpen={() => setOpen(i)} />
+      ))}
+      <MediaViewer items={items} index={open} onClose={() => setOpen(null)} />
     </>
   );
 }
@@ -467,7 +447,4 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: m3.surfaceContainerHigh,
   },
-  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)', alignItems: 'center', justifyContent: 'center' },
-  full: { width: '100%', height: '100%' },
-  close: { position: 'absolute', top: 24, right: 24 },
 });
