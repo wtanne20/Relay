@@ -244,26 +244,48 @@ export function LeaderPanel({
   );
 }
 
-/** One short bar per step, coloured by how it went. */
+const SEG_W = 14;
+/** Past this many steps one bar each gets too thin to read, so a run of steps that went the same way shares one bar. */
+const SEG_MAX_BARS = 30;
+
+function segColor(d: Delegation) {
+  return d.status === 'passed'
+    ? m3.success
+    : d.status === 'failed'
+      ? m3.error
+      : isActive(d) && d.status !== 'queued'
+        ? m3.primary
+        : m3.surfaceContainerHighest;
+}
+
+/**
+ * One short bar per step, coloured by how it went. The bars narrow to fit when there are many steps
+ * (never more than 40% of the header, so the title keeps its room), and on a very large job runs of
+ * same-coloured steps merge into one bar sized by how many steps it holds.
+ */
 function Segments({ list }: { list: Delegation[] }) {
+  const n = list.length;
+  const gap = n <= 12 ? 3 : n <= 20 ? 2 : 1;
+  let bars: { key: string; color: string; weight: number }[] = list.map((d) => ({ key: d.id, color: segColor(d), weight: 1 }));
+  if (n > SEG_MAX_BARS) {
+    const runs: typeof bars = [];
+    for (const b of bars) {
+      const last = runs[runs.length - 1];
+      if (last && last.color === b.color) last.weight++;
+      else runs.push({ ...b });
+    }
+    bars = runs;
+  }
   return (
-    <View style={styles.segments} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      {list.map((d) => (
+    <View
+      style={[styles.segments, { gap, width: n * SEG_W + (bars.length - 1) * gap }]}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      {bars.map((b) => (
         <View
-          key={d.id}
-          style={[
-            styles.segment,
-            {
-              backgroundColor:
-                d.status === 'passed'
-                  ? m3.success
-                  : d.status === 'failed'
-                    ? m3.error
-                    : isActive(d) && d.status !== 'queued'
-                      ? m3.primary
-                      : m3.surfaceContainerHighest,
-            },
-          ]}
+          key={b.key}
+          style={[styles.segment, { flexGrow: b.weight, flexShrink: b.weight, maxWidth: b.weight * SEG_W, backgroundColor: b.color }]}
         />
       ))}
     </View>
@@ -380,8 +402,8 @@ const styles = StyleSheet.create({
   },
   headTitle: { color: m3.onSurface, fontWeight: '500' },
   headNow: { flex: 1, minWidth: 0, color: m3.onSurface },
-  segments: { flexDirection: 'row', gap: 3, flexShrink: 0 },
-  segment: { width: 14, height: 4, borderRadius: 2 },
+  segments: { flexDirection: 'row', flexShrink: 1, maxWidth: '40%', overflow: 'hidden' },
+  segment: { flexBasis: 0, minWidth: 2, height: 4, borderRadius: 2 },
   scroll: { maxHeight: 280 },
   hide: { padding: 6 },
   rows: { paddingHorizontal: space.xs, paddingBottom: space.xs },
