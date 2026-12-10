@@ -58,6 +58,36 @@ function cells(line: string): string[] {
 
 const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
+const PAGE_START = /^\s*(<!doctype\s+html|<html[\s>])/i;
+
+/**
+ * An HTML page or SVG that starts at `lines[i]` outside any code fence: a line
+ * that opens with <!DOCTYPE html>, <html> or <svg>, or a <title> line right
+ * before one of those. Runs to the line that closes it, or to the end of the
+ * text (not yet closed) while the reply is still being written.
+ */
+function bareMarkup(lines: string[], i: number): { lang: string; end: number; closed: boolean } | null {
+  const first = lines[i];
+  let lang: string;
+  if (PAGE_START.test(first)) {
+    lang = 'html';
+  } else if (/^\s*<svg[\s>]/i.test(first)) {
+    lang = 'svg';
+  } else if (/^\s*<title[\s>]/i.test(first)) {
+    let j = i + 1;
+    while (j < lines.length && lines[j].trim() === '') j++;
+    if (j >= lines.length || !PAGE_START.test(lines[j])) return null;
+    lang = 'html';
+  } else {
+    return null;
+  }
+  const close = lang === 'html' ? /<\/html\s*>/i : /<\/svg\s*>/i;
+  for (let j = i; j < lines.length; j++) {
+    if (close.test(lines[j])) return { lang, end: j + 1, closed: true };
+  }
+  return { lang, end: lines.length, closed: false };
+}
+
 export function parseBlocks(src: string): Block[] {
   const lines = src.replace(/\r\n/g, '\n').split('\n');
   const blocks: Block[] = [];
@@ -84,6 +114,15 @@ export function parseBlocks(src: string): Block[] {
       const closed = i < lines.length;
       i++; // closing fence (or end of input while streaming)
       blocks.push({ kind: 'code', lang: fence[2] ?? '', text: body.join('\n'), closed });
+      continue;
+    }
+    // A whole HTML page or SVG written without a code fence (some models skip
+    // it): read as a code block, so it still shows as a mockup.
+    const raw = bareMarkup(lines, i);
+    if (raw) {
+      flush();
+      blocks.push({ kind: 'code', lang: raw.lang, text: lines.slice(i, raw.end).join('\n'), closed: raw.closed });
+      i = raw.end;
       continue;
     }
     // A table: a header row, a |---|---| rule, then rows.
