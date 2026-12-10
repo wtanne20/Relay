@@ -36,6 +36,19 @@ function shorten(s: string, max = 60): string {
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 }
 
+/**
+ * A path with the file name first and its folder after, so a line cut off
+ * on a phone loses the folder, not the name: "units.ts · army-tracker/src/data".
+ */
+export function pathLabel(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  if (parts.length < 2) return shorten(path);
+  const name = parts.pop() as string;
+  let dir = parts.join('/');
+  if (dir.length > 40) dir = `…${dir.slice(dir.length - 39)}`;
+  return `${shorten(name)} · ${dir}`;
+}
+
 /** One-line summary such as "Ran: cargo build — exit 0". */
 export function toolSummary(call: ToolCall, result: Message | undefined, running: boolean): string {
   const a = parseArgs(call);
@@ -54,11 +67,11 @@ export function toolSummary(call: ToolCall, result: Message | undefined, running
       return `Ran: ${cmd} — failed`;
     }
     case 'read_file':
-      return `${pending ? 'Reading' : 'Read'} ${shorten(path)}${result?.is_error ? ' — failed' : ''}`;
+      return `${pending ? 'Reading' : 'Read'} ${pathLabel(path)}${result?.is_error ? ' — failed' : ''}`;
     case 'write_file':
-      return `${pending ? 'Writing' : 'Wrote'} ${shorten(path)}${result?.is_error ? ' — failed' : ''}`;
+      return `${pending ? 'Writing' : 'Wrote'} ${pathLabel(path)}${result?.is_error ? ' — failed' : ''}`;
     case 'edit_file':
-      return `${pending ? 'Editing' : 'Edited'} ${shorten(path)}${result?.is_error ? ' — failed' : ''}`;
+      return `${pending ? 'Editing' : 'Edited'} ${pathLabel(path)}${result?.is_error ? ' — failed' : ''}`;
     case 'web_search': {
       const q = shorten(typeof a.query === 'string' ? a.query : '');
       return `${pending ? 'Searching the web for' : 'Searched the web for'} “${q}”${result?.is_error ? ' — failed' : ''}`;
@@ -75,7 +88,7 @@ export function toolSummary(call: ToolCall, result: Message | undefined, running
     case 'read_document':
       return `${pending ? 'Reading' : 'Read'} ${shorten(basename(path))}${result?.is_error ? ' — failed' : ''}`;
     case 'list_dir':
-      return `${pending ? 'Listing' : 'Listed'} ${shorten(path)}${result?.is_error ? ' — failed' : ''}`;
+      return `${pending ? 'Listing' : 'Listed'} ${pathLabel(path)}${result?.is_error ? ' — failed' : ''}`;
     case 'notify': {
       const msg = shorten(typeof a.message === 'string' ? a.message : '');
       const asks = a.kind === 'question' || (Array.isArray(a.replies) && a.replies.length > 0);
@@ -106,6 +119,70 @@ export function toolSummary(call: ToolCall, result: Message | undefined, running
     default:
       return `${call.name}${result?.is_error ? ' — failed' : ''}`;
   }
+}
+
+/** Steps that often come many in a row and fold into one line, by tool. */
+const GROUPED: Record<string, { doing: string; done: string; one: string; many: string } | undefined> = {
+  read_file: { doing: 'Reading', done: 'Read', one: 'file', many: 'files' },
+  read_document: { doing: 'Reading', done: 'Read', one: 'document', many: 'documents' },
+  list_dir: { doing: 'Listing', done: 'Listed', one: 'folder', many: 'folders' },
+  fetch_url: { doing: 'Reading', done: 'Read', one: 'web page', many: 'web pages' },
+  web_search: { doing: 'Searching the web', done: 'Searched the web', one: 'time', many: 'times' },
+  search_documents: { doing: 'Searching your documents', done: 'Searched your documents', one: 'time', many: 'times' },
+  run_command: { doing: 'Running', done: 'Ran', one: 'command', many: 'commands' },
+};
+
+/**
+ * Whether back-to-back calls of this tool fold into one line. Steps with a
+ * card of their own (file changes, questions, hand-offs) never do; tools
+ * Relay doesn't know (MCP and custom tools) do.
+ */
+export function groupsInARow(name: string): boolean {
+  return !['write_file', 'edit_file', 'notify', 'delegate', 'report'].includes(name);
+}
+
+/** What one step in a folded run was about, without the verb: "units.ts · src/data". */
+export function stepLabel(call: ToolCall): string {
+  const a = parseArgs(call);
+  const str = (k: string) => (typeof a[k] === 'string' ? (a[k] as string) : '');
+  switch (call.name) {
+    case 'read_file':
+    case 'list_dir':
+      return pathLabel(str('path') || '.');
+    case 'read_document':
+      return shorten(basename(str('path')));
+    case 'fetch_url':
+      return shorten(str('url').replace(/^https?:\/\//i, '').replace(/\/$/, ''), 70);
+    case 'web_search':
+    case 'search_documents':
+      return `“${shorten(str('query'))}”`;
+    case 'run_command':
+      return shorten(str('command'));
+    default: {
+      const first = Object.values(a).find((v) => typeof v === 'string') as string | undefined;
+      return first ? shorten(first) : call.name;
+    }
+  }
+}
+
+/**
+ * One line for a run of the same step: "Reading 18 files · UnitCard.tsx".
+ * The latest step's subject comes last, and failures are counted.
+ */
+export function groupSummary(calls: ToolCall[], results: Map<string, Message>, running: boolean): string {
+  const last = calls[calls.length - 1];
+  const g = GROUPED[last.name];
+  const pending = running && calls.some((c) => !results.get(c.id));
+  const n = calls.length;
+  const head = g
+    ? `${pending ? g.doing : g.done} ${n} ${n === 1 ? g.one : g.many}`
+    : `${last.name} ×${n}`;
+  const failed = calls.filter((c) => results.get(c.id)?.is_error).length;
+  // The subject of the latest step, short: the file name, the host, the query.
+  let latest = stepLabel(last);
+  if (last.name === 'read_file' || last.name === 'list_dir') latest = latest.split(' · ')[0];
+  if (last.name === 'fetch_url') latest = latest.split('/')[0];
+  return `${head}${failed ? ` (${failed} failed)` : ''} · ${latest}`;
 }
 
 export function toolDetails(call: ToolCall): string {
