@@ -74,6 +74,17 @@ export interface Project {
   location?: ProjectLocation;
   /** How many of its chats are working right now (chat replies and tasks). */
   running?: number;
+  /** Other folders and files on the brain its chats can use. */
+  extra_paths?: ExtraPath[];
+}
+
+/** A folder or file outside a project's folder that its chats can use. */
+export interface ExtraPath {
+  path: string;
+  /** The agent may change it too, not only read it. */
+  write: boolean;
+  /** What it is now (filled in by the brain). */
+  kind?: 'folder' | 'file' | 'missing';
 }
 
 /** Where a project's files live: the brain itself, or a paired computer. */
@@ -885,6 +896,8 @@ export interface FolderListing {
   root: string;
   home?: string;
   folders: string[];
+  /** Files in the folder, when they were asked for. */
+  files?: string[];
 }
 
 /** When a scheduled task runs. Times are the brain's local time. */

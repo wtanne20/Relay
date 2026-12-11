@@ -650,6 +650,7 @@ mod tests {
             model: None,
             device_id: None,
             archived: false,
+            extra_paths: Vec::new(),
         }
     }
 

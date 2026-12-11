@@ -11,6 +11,7 @@ import type {
   DocumentFolder,
   DocumentSearch,
   FolderListing,
+  ExtraPath,
   HubDownload,
   InstallState,
   UpdateInfo,
@@ -357,7 +358,7 @@ export class RelayClient {
   /** `device_id: ''` runs the tools on the PC again. */
   async updateProject(
     id: string,
-    patch: { name?: string; instructions?: string; model?: string; device_id?: string },
+    patch: { name?: string; instructions?: string; model?: string; device_id?: string; extra_paths?: ExtraPath[] },
   ): Promise<Project> {
     return (await this.request<{ project: Project }>('PATCH', `/projects/${encodeURIComponent(id)}`, patch)).project;
   }
@@ -413,10 +414,10 @@ export class RelayClient {
     return this.request('GET', `/knowledge/search?q=${encodeURIComponent(q)}&limit=8`, undefined, 30000);
   }
   /** Sub-folders of a folder on the brain ('' device) or a linked computer ('' path = home). */
-  browseFolders(deviceId: string, path: string): Promise<FolderListing> {
+  browseFolders(deviceId: string, path: string, files = false): Promise<FolderListing> {
     return this.request(
       'GET',
-      `/knowledge/browse?device_id=${encodeURIComponent(deviceId)}&path=${encodeURIComponent(path)}`,
+      `/knowledge/browse?device_id=${encodeURIComponent(deviceId)}&path=${encodeURIComponent(path)}${files ? '&files=true' : ''}`,
       undefined,
       20000,
     );

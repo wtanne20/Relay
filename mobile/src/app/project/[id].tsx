@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LocationChip } from '../../components/Location';
 import { ModelChip, ModelSheet, modelLabel } from '../../components/ModelPicker';
+import { ProjectFiles } from '../../components/ProjectFiles';
 import { Sheet } from '../../components/Sheet';
 import { Spinner } from '../../components/Spinner';
 import { m3, radius, space, type } from '../../components/theme';
@@ -252,6 +253,7 @@ export default function SessionsScreen() {
                 </Text>
               </View>
             ) : null}
+            {!plain && project ? <ProjectFiles project={project} onChange={setProject} /> : null}
             {!plain && project ? (
               <View style={styles.leaderCard}>
                 <View style={styles.leaderIcon}>

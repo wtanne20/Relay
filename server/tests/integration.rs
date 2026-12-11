@@ -474,6 +474,7 @@ async fn system_prompt_includes_agents_md_and_skills() {
         archived: false,
         device_id: None,
         created_at: String::new(),
+        extra_paths: Vec::new(),
     };
     let skills = relay::skills::discover(&[dir.join("skills")]);
     let s = relay::agent::build_system_prompt(
@@ -3135,4 +3136,70 @@ async fn a_model_repeating_itself_is_stopped_and_asked_to_wrap_up() {
     assert_eq!(events.last().expect("status")["status"], "done", "{events:?}");
     let fin = events.iter().rev().find(|e| e["type"] == "final").expect("final");
     assert!(fin["content"].as_str().unwrap_or("").contains("limit of 2 steps"), "{fin}");
+}
+
+#[tokio::test]
+async fn projects_take_extra_folders_and_files() {
+    let h = Harness::start().await;
+    let proj = h.dir.join("xproj");
+    let docs = h.dir.join("xdocs");
+    std::fs::create_dir_all(proj.join("inner")).expect("mkdir");
+    std::fs::create_dir_all(&docs).expect("mkdir");
+    std::fs::write(h.dir.join("notes.txt"), "n").expect("write");
+    let (s, v) = h.post("/projects", json!({"path": proj.to_string_lossy()})).await;
+    assert_eq!(s, 201, "{v}");
+    let id = v["project"]["id"].as_str().expect("id").to_string();
+    let url = format!("/projects/{id}");
+    let patch = |body: Value| h.req(reqwest::Method::PATCH, &url, Some(body));
+
+    // Must exist, be a full path, and sit outside the project folder.
+    let (s, v) = patch(json!({"extra_paths": [{"path": "relative", "write": false}]})).await;
+    assert_eq!(s, 400, "{v}");
+    let missing = h.dir.join("nope").to_string_lossy().into_owned();
+    let (s, v) = patch(json!({"extra_paths": [{"path": missing, "write": false}]})).await;
+    assert_eq!(s, 400, "{v}");
+    let inner = proj.join("inner").to_string_lossy().into_owned();
+    let (s, v) = patch(json!({"extra_paths": [{"path": inner, "write": false}]})).await;
+    assert_eq!(s, 400, "{v}");
+
+    let (s, v) = patch(json!({"extra_paths": [
+        {"path": docs.to_string_lossy(), "write": true},
+        {"path": h.dir.join("notes.txt").to_string_lossy(), "write": false},
+        {"path": docs.to_string_lossy(), "write": false},
+    ]}))
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let extras = v["project"]["extra_paths"].as_array().expect("extras").clone();
+    assert_eq!(extras.len(), 2, "duplicates are dropped: {v}");
+    assert_eq!(extras[0]["kind"], "folder");
+    assert_eq!(extras[0]["write"], true);
+    assert_eq!(extras[1]["kind"], "file");
+    assert_eq!(h.get(&format!("/projects/{id}")).await["project"]["extra_paths"], json!(extras));
+
+    // The agent is told about them.
+    let project: relay::db::Project =
+        serde_json::from_value(h.get(&format!("/projects/{id}")).await["project"].clone()).expect("project");
+    let prompt = relay::agent::build_system_prompt(&h.dir.join("none.md"), &project, &proj, &[]).await;
+    assert!(prompt.contains("(folder, can read and change)"), "{prompt}");
+    assert!(prompt.contains("(file, read only)"), "{prompt}");
+
+    // Files in an added folder can be downloaded like project files.
+    std::fs::write(docs.join("d.txt"), "doc").expect("write");
+    let (s, _) = h
+        .req(
+            reqwest::Method::GET,
+            &format!("/projects/{id}/download?path={}", docs.join("d.txt").to_string_lossy()),
+            None,
+        )
+        .await;
+    assert_eq!(s, 200);
+
+    // Plain chats have no folder to add to; an empty list clears them.
+    let (s, _) = h
+        .req(reqwest::Method::PATCH, "/projects/chats", Some(json!({"extra_paths": []})))
+        .await;
+    assert_eq!(s, 400);
+    let (s, v) = patch(json!({"extra_paths": []})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["project"]["extra_paths"], json!([]));
 }

@@ -1182,7 +1182,8 @@ impl AgentManager {
             None
         } else {
             Some(ToolContext {
-                sandbox: Sandbox::new(Path::new(&project.path), &skill_dirs)?,
+                sandbox: Sandbox::new(Path::new(&project.path), &skill_dirs)?
+                    .with_extra(&project.extra_paths),
                 shell: conf.shell.clone(),
                 default_timeout: conf.agent.command_timeout_seconds,
             })
@@ -2700,6 +2701,26 @@ pub async fn build_system_prompt(
     system_prompt_with(prompt_path, project, &root.display().to_string(), found, &env, agents_md).await
 }
 
+/// The folders and files the user added to a project, for the system prompt.
+fn extra_paths_prompt(paths: &[crate::db::ExtraPath]) -> String {
+    let mut s = String::from(
+        "- Also added to this project (use these full paths with the file tools):\n",
+    );
+    for e in paths {
+        let p = Path::new(e.path.trim());
+        let what = if p.is_file() {
+            "file"
+        } else if p.is_dir() {
+            "folder"
+        } else {
+            "missing: it no longer exists"
+        };
+        let access = if e.write { "can read and change" } else { "read only" };
+        s.push_str(&format!("  - {} ({what}, {access})\n", e.path.trim()));
+    }
+    s
+}
+
 /// Where a project's tools run, for the system prompt.
 struct PromptEnv {
     os: String,
@@ -2727,6 +2748,9 @@ async fn system_prompt_with(
         env.shell,
         chrono::Local::now().format("%Y-%m-%d"),
     ));
+    if env.machine.is_none() && !project.extra_paths.is_empty() {
+        s.push_str(&extra_paths_prompt(&project.extra_paths));
+    }
     if let Some(machine) = &env.machine {
         s.push_str(&format!(
             "- Machine: the project's files and commands are on the computer \"{machine}\", not on the computer running the model. Paths are relative to the project folder.\n"
