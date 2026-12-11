@@ -17,11 +17,17 @@ Timestamps are RFC 3339 UTC strings. Ids are UUIDs, except message ids, which ar
 
 ## Contents
 
-- [Server](#server): `GET /info`, `GET /model`, `POST /model/restart`
-- [Agent settings](#agent-settings): `GET/PATCH /settings`, `GET /models`, `GET/PUT /system-prompt`, `GET /skills`
+- [Server](#server): `GET /info`, `GET /model`, `POST /model/restart`, `GET /stats`
+- [Agent settings](#agent-settings): `GET/PATCH /settings`, `GET /models`, `GET/PUT /system-prompt`, `GET /skills`, `GET/POST /tools`, `PUT/DELETE /tools/{name}`, `POST /tools/import`
+- [Browse and install](#browse-and-install): `GET /catalog/skills`, `POST/DELETE /catalog/skills/sources`, `POST /catalog/skills/install`, `DELETE /catalog/skills/installed/{folder}`, `GET /catalog/tools`, `GET /catalog/mcp`
+- [MCP servers](#mcp-servers): `GET/POST /mcp/servers`, `GET/PUT/DELETE /mcp/servers/{name}`, `POST /mcp/servers/{name}/restart`, `POST /mcp/test`, `POST /mcp/import`
 - [Projects](#projects): `GET/POST /projects`, `GET/PATCH/DELETE /projects/{id}`
 - [Sessions](#sessions): `GET/POST /projects/{id}/sessions`, `GET/PATCH/DELETE /sessions/{id}`
-- [Messages and tasks](#messages-and-tasks): `GET /sessions/{id}/messages`, `POST /sessions/{id}/prompt`, `POST /sessions/{id}/stop`, `POST /sessions/{id}/approval`
+- [Messages and tasks](#messages-and-tasks): `GET /sessions/{id}/messages`, `POST /sessions/{id}/prompt`, `POST /sessions/{id}/stop`, `POST /sessions/{id}/steer`, `POST /sessions/{id}/approval`, `POST /sessions/{id}/answer`
+- [Always-allow rules and activity](#always-allow-rules-and-activity): `GET/POST /approval-rules`, `DELETE /approval-rules/{id}`, `GET/DELETE /activity`
+- [Background tasks](#background-tasks): `GET/POST /queue`, `DELETE /queue/{id}`, `POST /queue/{id}/first`, `POST /queue/clear`, `GET/POST /schedules`, `GET/PATCH/DELETE /schedules/{id}`, `POST /schedules/{id}/run`, `GET /notices`
+- [Linked computers](#linked-computers): `GET /hello`, `POST /devices/pair-code`, `POST /devices/claim`, `GET /devices/link`, `GET/PATCH/DELETE /devices/{id}`, `GET /devices/{id}/browse`
+- [Your documents](#your-documents): `GET/POST /knowledge`, `DELETE /knowledge/{id}`, `POST /knowledge/{id}/reindex`, `GET /knowledge/search`, `GET /knowledge/browse`
 - [Push tokens](#push-tokens): `POST/DELETE /push-tokens`
 - [WebSocket](#websocket-get-sessionsidws): `GET /sessions/{id}/ws` and every event type
 - [Objects](#objects): Project, Session, Message, ModelStatus
@@ -66,11 +72,17 @@ Returns a [ModelStatus](#modelstatus).
   "port": 8080,
   "model_path": "C:\\Users\\me\\.lmstudio\\models\\Qwen\\model-Q6_K.gguf",
   "recent_restarts": 0,
-  "since": "2026-11-03T09:13:30.002Z"
+  "since": "2026-11-03T09:13:30.002Z",
+  "gpu_fit": null
 }
 ```
 
 `state` is `starting`, `ready` or `error`.
+
+`gpu_fit` is set when the model doesn't fully fit on the GPU at its context length, so llama.cpp keeps part of it in
+system memory and replies are slower: `{ "gpu_layers": 58, "context_size": 262144, "fits_at_context": 131072 }`.
+`fits_at_context` is the largest context at which the whole model fits, or `null` if none does. Relay checks with
+`llama-fit-params` (next to llama-server) before each launch when `gpu_layers` is 99 or more.
 
 ### `POST /model/restart`
 
@@ -82,6 +94,30 @@ Stops llama-server (if Relay launched it) and starts it again; also clears the
 ```
 
 ---
+
+### `GET /stats`
+
+Speed and memory, for the Speed and memory screen. Speeds count since Relay started; each linked computer that is
+online is asked for its memory (older versions answer `null`).
+
+```json
+{
+  "brain": {
+    "name": "DESKTOP-1", "os": "windows",
+    "model": { "state": "ready", "file": "Qwen3-4B-Q4_K_M.gguf" },
+    "memory": { "total_mb": 65448, "used_mb": 21004, "model_mb": 3120 },
+    "gpus": [ { "name": "NVIDIA GeForce RTX 5090", "total_mb": 32607, "used_mb": 9210 } ]
+  },
+  "speeds": [
+    { "model": "Qwen3-4B-Q4_K_M.gguf", "replies": 12, "tokens": 4810, "avg_tokens_per_sec": 141.2,
+      "last_tokens_per_sec": 138.9, "last_prompt_per_sec": 2210.0, "last_at": "2026-11-11T06:10:00.000Z" }
+  ],
+  "devices": [ { "id": "…", "name": "Laptop", "os": "linux", "connected": true,
+                 "memory": { "total_mb": 15890, "used_mb": 6020 } } ]
+}
+```
+
+`memory.model_mb` is llama-server's memory, when Relay started it. `gpus` is empty without `nvidia-smi`.
 
 ## Agent settings
 
@@ -124,9 +160,17 @@ Everything here is saved to `config.toml` on the PC.
   `edit_file`).
 - `agent.thinking` is sent as `chat_template_kwargs.enable_thinking`.
 - `sampling.max_tokens`: `0` means no limit.
-- `llama.*` become llama-server arguments: `-m <model_path> --port <port> --jinja -ngl <gpu_layers>
+- `llama.*` become llama-server arguments: `-m <model_path> --port <port> --jinja [-ngl <gpu_layers>]
   -c <context_size> --flash-attn <flash_attn> --cache-type-k <cache_type_k> --cache-type-v <cache_type_v>
-  <extra_args…> --host 127.0.0.1`.
+  <extra_args…> --host 127.0.0.1`. `gpu_layers` of 99 or more leaves `-ngl` out, so llama-server's `--fit` puts as
+  many layers on the GPU as fit instead of spilling into shared GPU memory.
+
+- `routing`: `{enabled, quick_model, heavy_model, quick_max_words}`. With `enabled` and a `quick_model`, a prompt in a
+  chat or project that doesn't pick its own model goes to `quick_model` when it looks like a quick question, and
+  to `heavy_model` (empty = the default model) otherwise. Project work (tools), attachments, code, prompts longer
+  than `quick_max_words` (default 60), requests like "write", "fix" or "summarize", and any chat that already
+  needed the big model count as heavy. A quick question uses the big model when that one is already loaded, and
+  routing uses the loaded model instead of waiting while another chat runs. Changes apply from the next prompt.
 
 The token, bind address, shell and extra skill folders are not exposed and can't be changed through the API.
 
@@ -185,9 +229,255 @@ Turn skills off with `PATCH /settings` `{"disabled_skills": ["pdf"]}`.
 
 ---
 
+### `GET /tools`
+
+Every tool the agent can use: `builtin` (each with `name`, `summary`, `enabled` and `definitions`, what the model is
+told), `custom` (the user's own tools), `shell` and `default_timeout`. Built-in tools are turned on and off with
+`PATCH /settings` (`agent.tools`).
+
+### `POST /tools` → `201`, `PUT /tools/{name}`, `DELETE /tools/{name}`
+
+Add, replace (and possibly rename) or delete a tool of the user's own. Each answers with the same body as `GET /tools`.
+
+```json
+{
+  "name": "git_log",
+  "description": "Show the latest commits. Use it when asked what changed recently.",
+  "command": "git log --oneline -n {count}",
+  "parameters": [{ "name": "count", "description": "How many commits", "required": true }],
+  "enabled": true,
+  "timeout_seconds": 0
+}
+```
+
+The model calls it like any tool. Relay puts each value into the command quoted for the shell (a missing optional
+value is left out) and runs it in the project folder as a `run_command`, so approvals, always-allow command rules and
+the command guard all apply. The approval request then has `name: "run_command"`, the expanded command in `arguments`
+and `via_tool: "git_log"`. Custom tools aren't offered in plain chats. `400` for an invalid tool (bad name, a built-in
+name, no description or command, a parameter the command doesn't use), `409` if the name is taken.
+
+### `POST /tools/import`
+
+Adds several tools of the user's own at once, from a file shared by someone or exported on another computer.
+
+```json
+{ "tools": [{ "name": "git_log", "description": "…", "command": "git log --oneline -n {count}", "parameters": [] }] }
+```
+
+Every imported tool comes in turned off (`enabled` in the request is ignored), so nothing runs until the user has read
+its command and turned it on. A tool with the name of an existing one replaces it. All or nothing: `400` if any tool is
+invalid, if two have the same name or if the list is empty. Answers with the same body as `GET /tools`, plus
+`imported`, the names added.
+
+The app's export file is `{"kind": "relay-tools", "version": 1, "shell": "powershell.exe", "exported_at": "…",
+"tools": [...]}`, with each tool as above minus `enabled`. The app also reads a bare list of tools or a single tool.
+
+## Browse and install
+
+Skills from public GitHub collections, ready-made tools, and MCP servers from the official MCP registry. Relay reads
+GitHub and the registry itself, so the phone needs no internet access of its own. `502` when GitHub or the registry
+can't be reached.
+
+### `GET /catalog/skills?source=owner/repo&refresh=true`
+
+The skill collections and the skills in one of them (the first when `source` is left out). `anthropics/skills` is
+always listed; the user's own are in `skill_sources` in config.toml. A collection is a GitHub repository, optionally
+a folder and a branch: `owner/repo/folder@branch`. Listings are kept for 15 minutes; `refresh=true` reads GitHub again.
+
+```json
+{
+  "source": "anthropics/skills",
+  "repo": "anthropics/skills",
+  "commit": "f1e2…",
+  "skills": [
+    {
+      "path": "skills/pdf",
+      "name": "pdf",
+      "description": "Use this skill whenever the user wants to do anything with PDF files…",
+      "files": 9,
+      "bytes": 61234,
+      "url": "https://github.com/anthropics/skills/tree/f1e2…/skills/pdf",
+      "installed": { "folder": "pdf", "update_available": false, "installed_at": "…" },
+      "name_taken": false
+    }
+  ],
+  "sources": [{ "source": "anthropics/skills", "builtin": true }],
+  "installed": [{ "folder": "pdf", "source": "anthropics/skills", "repo": "anthropics/skills", "path": "skills/pdf", "commit": "f1e2…", "version": "73bd…", "installed_at": "…" }]
+}
+```
+
+`name_taken` means a skill with that name is already there from somewhere else (bundled, or a folder the user made).
+`update_available` means a file in that skill folder changed on GitHub since it was installed. When a collection can't
+be read, the answer is still `200` with `skills: []` and an `error`.
+
+### `POST /catalog/skills/sources` → `201`, `DELETE /catalog/skills/sources?source=…`
+
+Add (`{"source": "https://github.com/owner/repo/tree/main/skills"}`, also `owner/repo`) or remove a collection. Relay
+reads it first: `400` if it isn't a repository or has no skills. The answer has the saved spelling in `source`.
+
+### `POST /catalog/skills/install`
+
+`{"source": "anthropics/skills", "path": "skills/pdf"}` downloads that folder (at most 400 files and 50 MB) into
+`skills/<folder>` in the data folder, with a `.relay-skill.json` saying where it came from. Installing again updates it.
+`409` if a folder with that name is there and Relay didn't install it from the same place. Answers
+`{"installed": {"folder": "pdf", …}, "name": "pdf"}`.
+
+### `DELETE /catalog/skills/installed/{folder}` → `204`
+
+Removes a skill Relay installed. `404` for folders without `.relay-skill.json` (the user's own are never deleted).
+
+### `GET /catalog/tools`
+
+Ready-made tools written for this PC's shell (PowerShell, sh, or only the shell-neutral ones for cmd), as bodies for
+`POST /tools`, with `installed` when the user has a tool of that name.
+
+```json
+{ "shell": "powershell.exe", "tools": [{ "title": "Search the code", "category": "Files", "installed": false, "tool": { "name": "search_text", "description": "…", "command": "…", "parameters": [ … ], "enabled": true, "timeout_seconds": 0 } }] }
+```
+
+### `GET /catalog/mcp?q=github&cursor=…`
+
+Searches the official MCP registry (latest versions, active servers) and turns each result into ways to run it. Best
+matches first: the service's own publisher (`io.github.github/…`, `com.notion/…`), then exact names.
+
+```json
+{
+  "servers": [
+    {
+      "id": "io.github.github/github-mcp-server",
+      "name": "github",
+      "title": "GitHub",
+      "description": "Connect AI assistants to GitHub…",
+      "version": "2.3.0",
+      "repository": "https://github.com/github/github-mcp-server",
+      "website": "",
+      "options": [
+        {
+          "kind": "oci",
+          "label": "Docker image",
+          "package": "ghcr.io/github/github-mcp-server",
+          "supported": true,
+          "command": "docker",
+          "args": ["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN={token}", "ghcr.io/github/github-mcp-server:2.3.0"],
+          "url": "",
+          "inputs": [
+            { "target": "arg", "name": "token", "description": "…", "required": false, "secret": true, "default": "", "template": "GITHUB_PERSONAL_ACCESS_TOKEN={token}", "arg_index": 4, "drop_index": 3 }
+          ]
+        },
+        { "kind": "remote", "label": "Hosted server", "supported": true, "command": "", "args": [], "url": "https://api.githubcopilot.com/mcp/",
+          "inputs": [{ "target": "header", "key": "Authorization", "name": "Authorization", "required": false, "secret": true, "default": "Bearer " }] }
+      ]
+    }
+  ],
+  "next_cursor": "…"
+}
+```
+
+`kind` is `npm` (`npx -y pkg@version`), `pypi` (`uvx pkg==version`), `oci` (`docker run -i --rm …`) or `remote`
+(Streamable HTTP). Others, and SSE-only remotes, have `supported: false` and a `reason`. To install, fill each input:
+`env` and `header` inputs set `env[key]` / `headers[key]`; `arg` inputs go into `args[arg_index]`. With a `template`,
+the value replaces `{name}` in it. An optional `arg` left empty removes `arg_index` and `drop_index` (its flag). Then
+`POST /mcp/servers` with `command`, `args`, `env` (or `url`, `headers`).
+
+## MCP servers
+
+MCP (Model Context Protocol) servers give the agent tools other people publish (GitHub, databases, Home Assistant
+and so on). A server is either a program Relay starts on the PC and talks to over stdin/stdout (`command`), or a
+Streamable HTTP address (`url`). Relay connects to every enabled server when it starts and whenever the list
+changes, and offers their tools to the model in every chat (plain chats too) as `<server>__<tool>`. They run on the
+PC, even for a project on a linked computer.
+
+Approvals: with `agent.approval` set to `commands` or `all_changes`, each call is asked about, unless the server marks
+the tool read-only (`readOnlyHint`) or the server is `trusted`. The approval request then has `name` set to
+`<server>__<tool>`, the tool's JSON `arguments` and `mcp: {server, tool, title?, destructive}`. "Always allow"
+saves an `mcp` rule for that one tool. Calls show in the activity log with their arguments as `detail`.
+
+### Server body
+
+```json
+{
+  "name": "github",
+  "description": "My repositories",
+  "enabled": true,
+  "command": "npx",
+  "args": ["-y", "@modelcontextprotocol/server-github"],
+  "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_..." },
+  "cwd": "",
+  "url": "",
+  "headers": {},
+  "timeout_seconds": 0,
+  "disabled_tools": ["delete_repository"],
+  "trusted": false
+}
+```
+
+`name`: a lowercase letter, then `a-z`, `0-9` and single `_`, at most 32 characters. `url` set means HTTP (then
+`command`, `args` and `env` are ignored); otherwise `command` is required. On Windows a bare `npx` or `uvx` is found on
+the PATH (`.cmd` launchers included). `cwd` empty = Relay's data folder. `timeout_seconds`: one tool call, 0 = 120.
+`disabled_tools` are the server's own tool names. Every field but `name` and `command`/`url` may be left out.
+
+Answers add `transport` (`stdio` or `http`) and `status`:
+
+```json
+{
+  "state": "ready",
+  "error": null,
+  "tools": [
+    { "name": "create_issue", "exposed_name": "github__create_issue", "title": "Create issue",
+      "description": "...", "input_schema": {"type": "object", "properties": {}}, "read_only": false,
+      "destructive": true, "enabled": true }
+  ],
+  "server_info": { "name": "github-mcp", "version": "1.2.0" },
+  "connected_at": "2026-11-28T06:30:00Z"
+}
+```
+
+`state` is `off` (disabled), `starting`, `ready` or `error` (with `error`, including the last lines the program
+printed). A server that stops is restarted when a chat next needs it; one that failed to start is tried again after a
+minute.
+
+### `GET /mcp/servers`, `GET /mcp/servers/{name}`
+
+`{ "servers": [Server] }`, or one server.
+
+### `POST /mcp/servers` → `201`, `PUT /mcp/servers/{name}`, `DELETE /mcp/servers/{name}`
+
+Add, replace (and possibly rename) or delete a server. Adding answers at once with `state: "starting"`; poll until
+it's `ready` or `error`. Replacing reconnects only if how it's started changed (not for `description`, `trusted`,
+`disabled_tools` or `timeout_seconds`). Delete answers with the list. `400` for an invalid server, `409` if the name
+is taken.
+
+### `POST /mcp/servers/{name}/restart`
+
+Stops and starts the server; answers when it's connected or failed. `409` if it's turned off.
+
+### `POST /mcp/test`
+
+Same body as `POST /mcp/servers`; nothing is saved. Starts the server, lists its tools and stops it:
+`{ "ok": true, "tools": [...], "server_info": {...} }` or `{ "ok": false, "tools": [], "error": "..." }`. The first
+start of an `npx`/`uvx` server can take a minute while it downloads.
+
+### `POST /mcp/import`
+
+`{ "config": <JSON text or object>, "replace": false }`: adds the servers from a config in the form most MCP
+servers document (`{"mcpServers": {"name": {"command", "args", "env"}}}`, also `{"servers": ...}`, `url` and
+`headers` for HTTP). Names are made to fit (`Home Assistant` → `home_assistant`). Servers whose name exists are
+skipped unless `replace`. Answers `{ "servers": [...], "added": [...], "skipped": [...] }`.
+
 ## Projects
 
-A project is a name plus an absolute folder path on the PC. The agent's tools are confined to that folder.
+A project is a name plus an absolute folder path. The folder is on the brain, or on a
+[linked computer](#linked-computers) when `device_id` is set. The agent's tools are confined to that folder.
+
+Every project in a response carries `location`, which computer its folder is on:
+
+```json
+{ "kind": "brain", "name": "DESKTOP-WILL", "online": true }
+{ "kind": "device", "device_id": "c687…", "name": "laptop", "online": false }
+{ "kind": "none" }
+```
+
+(`none` is the built-in plain-chats space, which has no folder.)
 
 ### `GET /projects`
 
@@ -212,6 +502,13 @@ A project is a name plus an absolute folder path on the PC. The agent's tools ar
 ```
 
 `409` if the folder is already a project.
+
+For a folder on a linked computer, add `device_id`; `path` is then an absolute path on that computer, inside the
+folder it shares (empty: the shared folder itself). The computer must be connected; it checks the folder.
+
+```json
+{ "device_id": "c687…", "path": "/home/will/code/website" }
+```
 
 ### `GET /projects/{id}`
 
@@ -276,8 +573,41 @@ The body is optional. Without a title the session is named after the current tim
 ```
 
 ```json
-{ "session": { "id": "c2d7…", "project_id": "8f1c…", "title": "Fix the build", "status": "idle", "error": null, "created_at": "…", "updated_at": "…" } }
+{ "session": { "id": "c2d7…", "project_id": "8f1c…", "title": "Fix the build", "status": "idle", "error": null, "created_at": "…", "updated_at": "…", "kind": "" } }
 ```
+
+`{"kind": "leader"}` starts the project's **task leader** (not in plain chats). A leader can read files but
+not change them; it hands each small step to a fresh **worker** chat (`kind: "worker"`) with the `delegate` tool.
+The brief is a fixed form (goal, files, the user's exact words, constraints, `done_when` checks) that Relay
+validates before anything runs: quotes must really be in the leader chat, files must exist, checks need their
+fields, and vague references ("as discussed above") are refused. Workers run through the task queue, one at a time,
+in the leader's project with its rules and approvals; they finish with a structured `report`. Relay then runs the
+checks itself (`file_exists`, `file_contains`, `command_succeeds`, `command_output_contains`) and a short fresh
+review request (JSON-schema constrained) compares the result with the user's words. A step passes only when the
+worker finished, reported `done`, every check passed and the review said pass. At most 12 workers per message to the
+leader. A brief with command checks asks for approval like `run_command` does.
+
+Edits go back to the chat that did the work: each worker chat is a **step**, and `continue_step: N` in a brief sends it
+to step N's worker chat as its next **round** (it already has the context; its chat is summarized as usual when it gets
+long). `continue_step: 0` starts a new worker on purpose. Without it, a brief that touches a file an earlier step worked
+on (changed, read or checked) is sent back naming that step. The leader's system prompt lists the steps so far with
+their files, so it can route later edits even after its own chat was summarized.
+
+### `GET /sessions/{id}/delegations`
+
+A leader's steps, oldest first, or for a worker chat the step it belongs to (`parent`).
+
+```json
+{ "kind": "leader", "active": 0, "limit": 12, "parent": null,
+  "delegations": [{ "id": "…", "leader_id": "…", "worker_id": "…", "worker_title": "Create hello.txt…",
+    "brief": { "goal": "…", "files": [], "user_words": ["…"], "constraints": [], "done_when": [{ "kind": "file_exists", "path": "hello.txt" }] },
+    "status": "passed", "report": { "status": "done", "changed_files": ["hello.txt"], "summary": "…", "uncertain": [] },
+    "checks": [{ "check": "the file hello.txt exists", "passed": true }],
+    "verdict": { "verdict": "pass", "reason": "…" }, "error": null, "created_at": "…", "finished_at": "…", "step": 1, "round": 1 }] }
+```
+
+`status` is `queued`, `running`, `checking`, `verifying`, `passed`, `failed` or `stopped`. The leader's WebSocket
+also gets a `delegation` event (`{"type": "delegation", "delegation": {…}}`) on every change.
 
 ### `GET /sessions/{id}`
 
@@ -352,6 +682,9 @@ Stores the prompt and starts the agent as a background task (it keeps running if
 { "content": "Run the tests and fix any failures" }
 ```
 
+Optional: `"voice": true` marks a prompt spoken in the phone's voice mode. For that prompt only, the model is asked
+to answer in short plain spoken sentences (no Markdown, code or links), because the phone reads the reply aloud.
+
 ```json
 {
   "message": { "id": 45, "session_id": "c2d7…", "role": "user", "content": "Run the tests and fix any failures", "created_at": "…" },
@@ -365,11 +698,29 @@ Its end state is `done`, `error` or `stopped`.
 ### `POST /sessions/{id}/stop`
 
 Cancels the running task, including killing a running command and its child processes.
-`stopping` is `false` if nothing was running.
+`stopping` is `false` if nothing was running. A task that hasn't wound down 10 seconds later is ended outright and
+its chat marked `stopped`. (A task that crashes is marked `error` the same way, so a chat never stays `running`.)
 
 ```json
 { "stopping": true }
 ```
+
+### `POST /sessions/{id}/steer`
+
+A message for the agent while it works, to steer it with new information or a change of plan. The agent reads it
+after its current step (the model reply being written, or the tool call running), as a user message after the
+tool results, and carries on from there. If the reply being written was the final answer, the run continues and
+answers the new message too. Messages are never put in the middle of a model reply or between a tool call and its
+result, so the history the model sees stays well formed.
+
+```json
+{ "text": "Use the staging database, not production" }
+```
+
+`202` with the messages still waiting to be read: `{ "pending": ["Use the staging database, not production"] }`.
+`409` when nothing is running in the chat (or the run is just finishing): send it as a prompt, or queue it with
+`POST /queue`. If the task is stopped (or fails) before it reads them, the waiting messages are queued as one
+follow-up for the chat (see [Background tasks](#background-tasks)), so they are sent next and not lost.
 
 ---
 
@@ -381,9 +732,278 @@ Answers the tool call the agent is waiting on (see `approval_request` below).
 { "tool_call_id": "call_3", "decision": "approve", "note": null }
 ```
 
-`decision` is `approve`, `approve_all` (this call and every later one in the current task) or `deny`. With
-`deny`, an optional `note` is passed to the model as the reason. Returns `{"ok": true}`, or `409` if nothing is
-waiting or the id doesn't match.
+`decision` is `approve`, `approve_all` (this call and every later one in the current task), `always_allow` or
+`deny`. With `deny`, an optional `note` is passed to the model as the reason. Returns `{"ok": true}`, or `409` if
+nothing is waiting or the id doesn't match.
+
+`always_allow` approves the call and saves an always-allow rule (see below) so calls like it aren't asked about
+again. The rule is the request's `suggested_rule` unless the body carries its own `rule`. The saved rule comes
+back as `"rule"`.
+
+### `POST /sessions/{id}/answer`
+
+Answers a question the agent asked with its `notify` tool (see `question` below): a quick reply or typed text.
+
+```json
+{ "question_id": "call_7", "answer": "Keep both" }
+```
+
+The answer becomes the tool's result (`The user answered: Keep both`). Returns `{"ok": true, "late": false}`. If the
+agent stopped waiting but the chat still runs, the answer goes in as a steering message instead (`"late": true`);
+otherwise `409`. A message sent with `POST /sessions/{id}/steer` while a question waits also answers it.
+
+## Always-allow rules and activity
+
+A rule skips the question for tool calls it covers. Rules never run a tool that is turned off, and only matter
+when `agent.approval` asks about something.
+
+| `kind` | Covers | `pattern` |
+| --- | --- | --- |
+| `command` | `run_command` | Words the command starts with: `git status` covers `git status -s`, not `git statusx` or `git push`. A command with `; & \| $ \` < > ( ) { }` or a line break is never covered. |
+| `files` | `write_file`, `edit_file` | A folder in the project (`src`, or `.` for all of it). Always tied to one project. Paths with `..` are never covered. |
+| `web` | `fetch_url` | A site: `docs.rs` covers `docs.rs` and its subdomains. |
+| `mcp` | MCP server tools | A tool as the model calls it, `github__create_issue`, or `github__*` for every tool of that server. |
+
+`project_id` is the project the rule applies to, or `null` for every project.
+
+### `GET /approval-rules`
+
+`{"rules": [{"id": 3, "kind": "command", "pattern": "git status", "project_id": "…", "project_name": "app", "created_at": "…", "uses": 12, "last_used_at": "…"}]}`
+
+### `POST /approval-rules`
+
+Body `{"kind": "web", "pattern": "https://www.docs.rs/serde", "project_id": null}`. Returns the saved rule
+(the pattern is tidied, here to `docs.rs`). Saving the same rule twice returns the existing one. `400` for a
+pattern that can't be a rule.
+
+### `DELETE /approval-rules/{id}`
+
+`{"ok": true}`, or `404`.
+
+### `GET /activity`
+
+Every tool call the agent made, newest first, and how it got to run. Entries stay when a chat is deleted.
+Query: `before` (an entry id, for the next page), `limit` (default 50, at most 200), `project_id`, `session_id`,
+and `filter`: `commands`, `files` (writes and edits), `web`, `asked` (you answered) or `denied`.
+
+```json
+{
+  "entries": [
+    {
+      "id": 812, "at": "…", "project_id": "…", "project_name": "app", "session_id": "…", "session_title": "Fix build",
+      "tool": "run_command", "detail": "git status -s", "decision": "rule", "rule_id": 3, "is_error": false,
+      "session_exists": true
+    }
+  ],
+  "has_more": true
+}
+```
+
+`detail` is the command, path, address or search, never file contents. `decision` is `auto` (nothing asked),
+`rule`, `allowed`, `allowed_all`, `denied`, `stopped` or `off` (the tool is turned off). The newest 20,000
+entries are kept.
+
+### `DELETE /activity`
+
+Clears the log: `{"removed": 812}`.
+
+## Background tasks
+
+The **queue** runs prompts one after another on the brain, each in its own chat, whether or not a phone is
+connected. A **schedule** adds a prompt to the queue at set times. Times of day are the brain's local time; stored
+times are UTC (RFC 3339). Finished tasks notify the phone like any other chat.
+
+### `GET /queue`
+
+```json
+{ "items": [QueueItem], "queued": 2, "running": 1 }
+```
+
+Running first, then waiting in order, then up to 100 recently finished. `QueueItem`:
+
+```json
+{
+  "id": "…", "project_id": "chats", "project_name": "Chats",
+  "session_id": "…", "session_title": "Morning summary",
+  "schedule_id": null, "follow_up": false, "allow_all": false,
+  "name": "Morning summary", "prompt": "…",
+  "status": "queued | running | done | error | stopped", "error": null,
+  "created_at": "…", "started_at": null, "finished_at": null,
+  "needs_approval": true
+}
+```
+
+### `POST /queue` → `201`
+
+`{"prompt": "…", "name": "optional", "project_id": "optional, default chats"}` runs in a new chat when the
+background tasks before it are done (one runs at a time).
+
+`{"prompt": "…", "session_id": "…"}` is a **follow-up**: the next message of that chat, sent as soon as its current
+run ends. Follow-ups don't wait for other queued work. Text only. Returns `{"item": QueueItem}`.
+
+Add `"allow_all": true` to let the task act without asking: its tool calls skip the "Ask before acting" setting,
+so an unattended task can't hold up the queue waiting for an answer. Off by default.
+
+### `DELETE /queue/{id}`
+
+Cancels a waiting task, stops a running one (its chat is kept), or hides a finished one. A running item whose chat
+no longer runs anything is marked `stopped` right away.
+
+### `POST /queue/{id}/first`
+
+Moves a waiting task to the front of the line. `409` if it isn't waiting.
+
+### `POST /queue/clear`
+
+Removes finished tasks from the list: `{"removed": 3}`.
+
+### `GET /schedules`, `GET /schedules/{id}`
+
+`{"schedules": [Schedule], "timezone": "+01:00"}`. `Schedule`:
+
+```json
+{
+  "id": "…", "project_id": "chats", "project_name": "Chats",
+  "name": "Morning summary", "prompt": "…",
+  "repeat": { "kind": "daily", "time": "08:00", "days": [1, 2, 3, 4, 5] },
+  "same_chat": false, "allow_all": false, "enabled": true,
+  "next_run": "2026-11-12T07:00:00.000Z", "last_run": null,
+  "last_session_id": null, "last_status": null, "created_at": "…"
+}
+```
+
+`repeat` is one of:
+
+- `{"kind": "daily", "time": "HH:MM", "days": [1..7]}`: Monday is 1; empty `days` means every day.
+- `{"kind": "every", "minutes": 60}`: 5 minutes to 31 days.
+- `{"kind": "once", "at": "2026-11-12T08:00"}`: turns itself off after running.
+
+`same_chat: true` continues one chat on every run instead of starting a new one. Runs missed while the brain was
+off happen once when it starts again.
+
+### `POST /schedules` → `201`, `PATCH /schedules/{id}`
+
+Body: any of `name`, `prompt`, `project_id`, `repeat`, `same_chat`, `allow_all`, `enabled` (`prompt` and `repeat`
+are required to create). `allow_all: true` makes every run act without asking, as for `POST /queue`. Changing `repeat` or turning it on recomputes `next_run`. `400` for a time that has passed. An edit also
+applies to the schedule's runs still waiting in the queue; a run already going keeps its prompt. A due run isn't
+queued while an earlier run of the same schedule is still waiting or running.
+
+### `DELETE /schedules/{id}`
+
+Deletes it and its runs still waiting; chats from earlier runs stay.
+
+### `POST /schedules/{id}/run` → `201`
+
+Adds a run to the queue now, without changing `next_run`.
+
+### `GET /notices?after={id}&limit=20`
+
+What finished, failed, was stopped or asked for approval since notice `after` (oldest first):
+`{"notices": [{"id": 12, "at": "…", "status": "done", "project_id": "…", "project_name": "…",
+"session_id": "…", "title": "Morning summary", "summary": "3 new emails, none urgent; rain after 4 PM."}],
+"last_id": 12}`. Without `after`, only `last_id`. The Android app without a push service checks this every 15 minutes
+or so, so tasks that ran while it was closed still notify.
+
+`title` is the task's name for a queued or scheduled run (otherwise the chat's title). `summary` is one or two plain
+lines on what happened, at most 110 characters, sized for a collapsed notification, or `null`: for a task the model
+writes it from the last reply, for a chat it is the reply's first lines, for a failure the error. Notifications show it
+as **"Morning summary · Done"** over the summary. Expo push never carries the summary, since it passes through Expo's
+servers.
+
+The agent's own notifications (the `notify` tool, on by default under `agent.tools.notify`) are notices too:
+`status` `update` with an optional `progress` (0 to 100), and `question` with `replies` (up to three), `question_id`
+and, once settled, `answer` (`""` when nobody answered in time). Its `done` note replaces the usual summary and title of
+the run's `done` notice.
+
+`GET /notices?session={id}` gives only the newest notice about one chat: `{"session_id": "…", "notices": [ … ]}`
+(empty when there is none). The watcher uses it to wait for a finished chat's summary before it notifies.
+
+## Linked computers
+
+The brain runs the model, the agent and the history. A linked computer shares one folder with it, and projects
+can keep their files there. The linked computer dials out to the brain over Tailscale and keeps one WebSocket
+open; the brain sends file and command requests down it. Nothing listens on the linked computer.
+
+### `GET /hello` (no token)
+
+Lets a computer on the tailnet find brains. `{"relay": "brain", "name": "DESKTOP-WILL", "version": "1.0.6", "os": "windows"}`
+
+### `POST /devices/pair-code`
+
+Starts pairing: `{"code": "532397", "expires_at": "…", "brain_url": "http://100.101.102.103:8765", "brain_name": "…", "tailscale": true}`.
+The code works once, for ten minutes, and is dropped after five wrong tries.
+
+### `POST /devices/claim` (no token; the code is the proof)
+
+```json
+{ "code": "532397", "name": "laptop", "hostname": "will-laptop", "os": "linux", "arch": "x86_64",
+  "root": "/home/will", "previous_id": null }
+```
+
+`201` with `{"device_id", "device_key", "api_token", "brain_name"}`. `device_key` is this computer's own key for
+the link; removing the device revokes it. `api_token` lets the computer's Relay window open the brain's chats.
+`previous_id` (the id from an earlier pairing with the same brain) keeps the id, so its projects stay bound.
+
+### `GET /devices/link` (WebSocket, `Authorization: Bearer <device_key>`)
+
+The link. Frames are JSON text: the brain sends `{"t":"req","id":7,"m":"GET","p":"/list?path=.","f":"/home/will/app","b":"<base64>"}`
+(`f` is the project folder, `b` the body) and the computer answers `{"t":"res","id":7,"s":200,"b":"<base64>"}`.
+The paths are the `relay host` endpoints (`/info`, `/list`, `/read`, `/write`, `/edit`, `/run`, `/run/{id}`).
+Both sides ping every 15 s and drop the link after 45 s of silence; the computer reconnects with backoff.
+
+### `GET /devices`
+
+```json
+{ "devices": [ { "id": "c687…", "name": "laptop", "hostname": "will-laptop", "connection": "link",
+  "connected": true, "address": "100.64.0.7", "os": "linux", "arch": "x86_64", "root": "/home/will",
+  "shell": "sh", "last_seen": "…", "url": null } ] }
+```
+
+`connection` is `link` (dials in) or `direct` (an older `relay host` the brain calls at `url`, added with
+`POST /devices` and `{name, url, token}`).
+
+### `PATCH /devices/{id}`, `DELETE /devices/{id}`
+
+Rename (`{"name": "…"}`), or forget the computer and revoke its key (its files are not touched).
+
+### `GET /devices/{id}/browse?path=`
+
+Sub-folders of a folder on the computer, for choosing a project folder: `{"path", "root", "folders": ["code", …]}`.
+
+## Your documents
+
+Folders on the brain or a linked computer that the agent can search with its `search_documents` and
+`read_document` tools (in every chat, when the tool is on in Agent settings). Each computer indexes its own folders in
+`knowledge.db` in its data folder (SQLite full-text search); files never leave it, only the passages a search finds are
+sent to the brain. A folder on a linked computer must be inside the folder that computer shares. Indexing is
+incremental and runs in the background; folders are re-checked for changes when searched a couple of minutes after
+their last check.
+
+### `GET /knowledge`
+
+`{"folders": [{"id", "device_id", "path", "created_at", "computer", "online", "status": {"path", "exists", "files",
+"chunks", "indexed_at", "indexing", "done", "total", "skipped", "error"}}]}`. `device_id` is `""` for the brain.
+
+### `POST /knowledge` → `201`
+
+`{"path": "C:\\Users\\me\\Documents", "device_id": ""}` adds a folder and starts indexing it: `{"folder": …}`.
+`400` if the folder doesn't exist, overlaps one already added on that computer, or (on a linked computer) is outside
+what it shares or the computer is offline.
+
+### `DELETE /knowledge/{id}` → `204`, `POST /knowledge/{id}/reindex`
+
+Stop searching a folder (its index is deleted; the files are not touched), or check it for changes now.
+
+### `GET /knowledge/search?q=&limit=`
+
+The search the agent runs, across every computer: `{"hits": [{"computer", "folder", "path", "rel", "kind": "text" |
+"pdf" | "docx", "start", "end", "text", "score"}], "notes": ["laptop's folders weren't searched: it is offline"],
+"indexing": false}`. `start`/`end` are lines, or pages for PDFs.
+
+### `GET /knowledge/browse?device_id=&path=`
+
+Sub-folders of a folder, for choosing one: on a linked computer (like `/devices/{id}/browse`) or, with no `device_id`,
+on the brain starting at the home folder. `{"path", "root", "folders"}`.
 
 ## Push tokens
 
@@ -458,12 +1078,23 @@ The `hello` event carries the current status and, if a task is running, the part
   "error": null,
   "last_message_id": 44,
   "draft": { "content": "Looking at the failing", "reasoning": "The tests fail because…" },
-  "pending_approval": null
+  "pending_approval": null,
+  "steering": []
 }
 ```
 
 `draft` is `null` when no task is running. `pending_approval` is the waiting tool call (same shape as in
-`approval_request`) or `null`.
+`approval_request`) or `null`. `steering` lists the messages sent with `POST /sessions/{id}/steer` that the agent
+hasn't read yet.
+
+#### `steering`
+
+The messages sent to steer the running task that it hasn't read yet, whenever that list changes. Each one arrives
+as a `message` event (role `user`) when the agent reads it, and the list is sent again, empty.
+
+```json
+{ "type": "steering", "pending": ["Use the staging database, not production"] }
+```
 
 #### `status`
 
@@ -491,6 +1122,16 @@ A piece of the model's thinking (Qwen3 reasoning), streamed separately.
 
 ```json
 { "type": "reasoning_delta", "text": "The user wants me to" }
+```
+
+#### `prompt_progress`
+
+How far the model has read the prompt before it starts writing: `done` of `total` new tokens (tokens llama-server
+already had cached are left out of both). Sent every batch while it reads, which for a long chat on a slow setup
+can take minutes. The running draft in `hello` carries the latest one as `prompt`.
+
+```json
+{ "type": "prompt_progress", "done": 40960, "total": 131072 }
 ```
 
 #### `tool_call` (tool call started)
@@ -556,15 +1197,28 @@ The agent is waiting for permission to run a tool call. Answer with `POST /sessi
 ```json
 {
   "type": "approval_request",
-  "approval": { "tool_call_id": "call_3", "name": "run_command", "arguments": "{\"command\":\"npm test\"}", "requested_at": "…" }
+  "approval": {
+    "tool_call_id": "call_3", "name": "run_command", "arguments": "{\"command\":\"npm test\"}", "requested_at": "…",
+    "suggested_rule": { "kind": "command", "pattern": "npm test", "project_id": "…", "label": "Commands starting with npm test" }
+  }
 }
 ```
+
+`suggested_rule` is what `always_allow` saves, or `null` when the call can't be covered by a rule.
 
 #### `approval_resolved`
 
 ```json
 { "type": "approval_resolved", "tool_call_id": "call_3", "approved": true }
 ```
+
+#### `notify`, `question`, `question_answered`
+
+The agent's `notify` tool. An update (or the `done` note it ends with):
+`{ "type": "notify", "kind": "update", "title": "Photo backup", "message": "Copied 1,240 of 3,100 photos.", "progress": 40 }`.
+A question it waits on (also in `hello` as `pending_question` while it waits):
+`{ "type": "question", "question": { "id": "call_7", "title": "…", "message": "…", "replies": ["Keep both", "Skip"], "asked_at": "…", "until": "…" } }`.
+Then `{ "type": "question_answered", "id": "call_7", "answer": "Skip" }` (`answer` is `null` when it timed out or stopped).
 
 ### Typical sequence
 
@@ -625,6 +1279,7 @@ not a sandbox.
 | `tool_call_id`, `tool_name` | string | tool results |
 | `is_error` | boolean (omitted when false) | tool results |
 | `created_at` | string | always |
+| `stats` | `{model, route?, tokens?, tokens_per_sec?, prompt_per_sec?, context?}` | assistant: the model's file name, `quick`/`heavy` when routing picked it, and llama-server's timings. `context` is `{used, size, summarize_at, fixed, summarized}` in tokens: the prompt this reply read, the context size, the prompt size at which older messages get summarized, about how much of it is the system prompt and tool list, and whether a summary is in use |
 
 ### ModelStatus
 

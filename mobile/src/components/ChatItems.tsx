@@ -1,12 +1,14 @@
 import { memo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { toolDetails, toolSummary } from '../lib/format';
+import { groupSummary, groupsInARow, stepLabel, toolDetails, toolSummary } from '../lib/format';
 import { fileChange, partialArgs, readArgs, type FileChange } from '../lib/liveCode';
-import type { Draft, Message, ToolCall } from '../lib/types';
-import { MessageFiles, MessagePicture } from './Attachments';
+import type { Draft, Message, ReplyStats, ToolCall } from '../lib/types';
+import { MessageFiles, MessagePictures } from './Attachments';
 import { ChangesLine, CodeChange } from './CodeChange';
+import { CopyButton } from './CopyButton';
 import { Markdown } from './Markdown';
+import { trimPartialMarkdown, useSmoothText } from '../lib/useSmoothText';
 import { m3, mono as monoFont, radius, space, type } from './theme';
 import { Icon, type IconName } from './ui';
 
@@ -20,6 +22,11 @@ const TOOL_ICON: Record<string, IconName> = {
   list_dir: 'folder-outline',
   web_search: 'magnify',
   fetch_url: 'web',
+  search_documents: 'file-search-outline',
+  read_document: 'file-document-outline',
+  notify: 'bell-ring-outline',
+  delegate: 'sitemap-outline',
+  report: 'clipboard-check-outline',
 };
 
 export function UserBubble({ message }: { message: Message }) {
@@ -28,9 +35,7 @@ export function UserBubble({ message }: { message: Message }) {
     <View style={styles.userRow}>
       {pictures.length ? (
         <View style={styles.userPictures}>
-          {pictures.map((p) => (
-            <MessagePicture key={p} name={p} />
-          ))}
+          <MessagePictures names={pictures} />
         </View>
       ) : null}
       <MessageFiles files={message.files ?? []} />
@@ -72,6 +77,42 @@ export function SummaryDivider({ message }: { message: Message }) {
             Everything is still saved here.
           </Text>
           <Markdown text={message.content} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * Relay carried on a reply that was cut off when the model's context filled
+ * up. Tap to see what it told the model.
+ */
+export function ContinueDivider({ message }: { message: Message }) {
+  const [open, setOpen] = useState(false);
+  const looped = /loop/i.test(message.content.split('\n')[0] ?? '');
+  return (
+    <View style={styles.summary}>
+      <Pressable
+        onPress={() => setOpen((o) => !o)}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        style={styles.summaryRow}
+      >
+        <View style={styles.summaryLine} />
+        <Icon name={looped ? 'sync-alert' : 'play-circle-outline'} size={16} color={m3.onSurfaceVariant} />
+        <Text style={styles.summaryLabel}>
+          {looped ? 'Reply was going in circles, restarted it' : 'Reply was cut off, continued it'}
+        </Text>
+        <Icon name={open ? 'chevron-up' : 'chevron-down'} size={16} color={m3.onSurfaceVariant} />
+        <View style={styles.summaryLine} />
+      </Pressable>
+      {open ? (
+        <View style={styles.summaryBody}>
+          <Text style={styles.summaryNote}>
+            The model ran out of context in the middle of its reply, so Relay told it to carry on. This is what it
+            was sent.
+          </Text>
+          <Markdown text={message.content.replace(/^\(Relay\) /, '')} />
         </View>
       ) : null}
     </View>
@@ -123,6 +164,22 @@ export function thinkingStatus(text: string): string {
   return /[?!]$/.test(pick) ? pick : `${pick}…`;
 }
 
+/**
+ * What to show while the model works and nothing has streamed yet: its
+ * thinking so far, how far it has read a long prompt, or just "Working…".
+ * Reading a long chat can take minutes on a big model, so the progress
+ * tells the person it isn't stuck.
+ */
+export function waitingStatus(draft?: Draft | null): string {
+  if (draft?.reasoning && !draft.content) return thinkingStatus(draft.reasoning);
+  const p = draft?.prompt;
+  if (p && p.total >= 2000 && p.done < p.total && !draft?.content) {
+    const pct = Math.floor((p.done / p.total) * 100);
+    return `Reading the conversation (${Math.round(p.total / 1000)}k tokens)… ${pct}%`;
+  }
+  return 'Working…';
+}
+
 /** "Thought for 12s", from the seconds the model spent, if known. */
 function thoughtLabel(seconds?: number): string {
   if (!seconds || !Number.isFinite(seconds) || seconds < 1) return 'Thought process';
@@ -163,15 +220,18 @@ export const ToolActivityRow = memo(function ToolActivityRow({
   call,
   result,
   running,
+  inRun,
 }: {
   call: ToolCall;
   result?: Message;
   running: boolean;
+  /** One of a run of the same step: the line names only what it was about. */
+  inRun?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const pending = !result;
   const failed = result?.is_error === true;
-  const summary = toolSummary(call, result, running);
+  const summary = inRun ? `${stepLabel(call)}${failed ? ' — failed' : ''}` : toolSummary(call, result, running);
   const iconColor = pending ? m3.primary : failed ? m3.error : m3.success;
   const content = result?.content ?? '';
   const shown = content.length > MAX_RESULT_CHARS ? `${content.slice(0, MAX_RESULT_CHARS)}\n… (truncated)` : content;
@@ -185,7 +245,7 @@ export const ToolActivityRow = memo(function ToolActivityRow({
         accessibilityLabel={summary}
         accessibilityState={{ expanded: open }}
       >
-        <Icon name={TOOL_ICON[call.name] ?? 'wrench-outline'} size={16} color={m3.onSurfaceVariant} />
+        <Icon name={TOOL_ICON[call.name] ?? 'wrench-outline'} size={inRun ? 14 : 16} color={inRun ? m3.outline : m3.onSurfaceVariant} />
         <Text
           style={[type.bodyMedium, styles.toolSummary, failed && { color: m3.error }]}
           numberOfLines={open ? undefined : 1}
@@ -205,7 +265,10 @@ export const ToolActivityRow = memo(function ToolActivityRow({
             <CodeChange change={change} />
           ) : (
             <>
-              <Text style={styles.toolSection}>{call.name}</Text>
+              <View style={styles.toolSectionRow}>
+                <Text style={styles.toolSection}>{call.name}</Text>
+                <CopyButton text={() => toolDetails(call)} />
+              </View>
               <ScrollView horizontal nestedScrollEnabled>
                 <Text selectable style={styles.toolMono}>
                   {toolDetails(call)}
@@ -215,7 +278,10 @@ export const ToolActivityRow = memo(function ToolActivityRow({
           )}
           {result ? (
             <>
-              <Text style={styles.toolSection}>Result</Text>
+              <View style={styles.toolSectionRow}>
+                <Text style={styles.toolSection}>Result</Text>
+                <CopyButton text={content} />
+              </View>
               <ScrollView horizontal nestedScrollEnabled>
                 <Text selectable style={styles.toolMono}>
                   {shown || '(empty)'}
@@ -228,6 +294,87 @@ export const ToolActivityRow = memo(function ToolActivityRow({
     </View>
   );
 });
+
+/**
+ * Several of the same step back to back (18 file reads, 6 web pages) folded
+ * into one line that counts them and names the latest; it opens to a short
+ * row per step, and each of those opens to what it returned.
+ */
+function ToolRunRow({ calls, results, running }: { calls: ToolCall[]; results: Map<string, Message>; running: boolean }) {
+  const [open, setOpen] = useState(false);
+  const pending = running && calls.some((c) => !results.get(c.id));
+  const failed = calls.some((c) => results.get(c.id)?.is_error);
+  const summary = groupSummary(calls, results, running);
+  const name = calls[calls.length - 1].name;
+  return (
+    <View>
+      <Pressable
+        onPress={() => setOpen((o) => !o)}
+        style={({ pressed }) => [styles.toolHeader, pressed && { opacity: 0.7 }]}
+        accessibilityRole="button"
+        accessibilityLabel={summary}
+        accessibilityState={{ expanded: open }}
+      >
+        <Icon
+          name={name === 'read_file' ? 'file-document-multiple-outline' : (TOOL_ICON[name] ?? 'wrench-outline')}
+          size={16}
+          color={m3.onSurfaceVariant}
+        />
+        <Text style={[type.bodyMedium, styles.toolSummary]} numberOfLines={1}>
+          {summary}
+        </Text>
+        {pending ? (
+          <ActivityIndicator size="small" color={m3.primary} />
+        ) : failed ? (
+          <Icon name="alert-circle-outline" size={16} color={m3.error} />
+        ) : null}
+        <Icon name={open ? 'chevron-up' : 'chevron-down'} size={16} color={m3.outline} />
+      </Pressable>
+      {open ? (
+        <View style={styles.runList}>
+          {calls.map((c) => (
+            <ToolActivityRow key={c.id} call={c} result={results.get(c.id)} running={running} inRun />
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+type ListItem = WorkPart | { kind: 'run'; key: string; calls: ToolCall[] };
+
+/** Folds back-to-back calls of the same tool (two or more) into one run. */
+function foldRuns(parts: WorkPart[]): ListItem[] {
+  const out: ListItem[] = [];
+  for (const p of parts) {
+    const tail = out[out.length - 1];
+    if (p.kind === 'tool' && groupsInARow(p.call.name)) {
+      if (tail?.kind === 'run' && tail.calls[0].name === p.call.name) {
+        tail.calls.push(p.call);
+        continue;
+      }
+      if (tail?.kind === 'tool' && tail.call.name === p.call.name) {
+        out[out.length - 1] = { kind: 'run', key: tail.key, calls: [tail.call, p.call] };
+        continue;
+      }
+    }
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * The run a call belongs to: the calls of the same tool right before it, and
+ * itself. A call the model is still writing isn't saved yet: it comes next.
+ */
+function runLength(saved: ToolCall[], call: ToolCall): ToolCall[] {
+  const calls = saved.includes(call) ? saved : [...saved, call];
+  const i = calls.indexOf(call);
+  if (!groupsInARow(call.name)) return [call];
+  let start = i;
+  while (start > 0 && calls[start - 1].name === call.name) start--;
+  return calls.slice(start, i + 1);
+}
 
 export const AssistantBlock = memo(function AssistantBlock({
   message,
@@ -250,11 +397,6 @@ export const AssistantBlock = memo(function AssistantBlock({
   );
 });
 
-type Step =
-  | { kind: 'text'; key: string; text: string }
-  | { kind: 'thought'; key: string; text: string; seconds?: number }
-  | { kind: 'tool'; key: string; call: ToolCall };
-
 /** When the model started on each reply: the time of the message before it. */
 const startedAt = new WeakMap<Message, string>();
 export function noteStart(m: Message, previous: Message | undefined) {
@@ -272,9 +414,25 @@ function stepsSummary(calls: ToolCall[]): string {
   const n = (...names: string[]) => calls.filter((c) => names.includes(c.name)).length;
   const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
   const parts: string[] = [];
-  const known = n('run_command', 'read_file', 'edit_file', 'write_file', 'list_dir', 'web_search', 'fetch_url');
+  const known = n(
+    'run_command',
+    'read_file',
+    'edit_file',
+    'write_file',
+    'list_dir',
+    'web_search',
+    'fetch_url',
+    'search_documents',
+    'read_document',
+    'notify',
+    'delegate',
+    'report',
+  );
   if (n('web_search')) parts.push(`searched the web ${n('web_search') === 1 ? 'once' : `${n('web_search')} times`}`);
   if (n('fetch_url')) parts.push(`read ${plural(n('fetch_url'), 'page')}`);
+  if (n('search_documents'))
+    parts.push(`searched your documents ${n('search_documents') === 1 ? 'once' : `${n('search_documents')} times`}`);
+  if (n('read_document')) parts.push(`read ${plural(n('read_document'), 'document')}`);
   if (n('run_command')) parts.push(`ran ${plural(n('run_command'), 'command')}`);
   if (n('read_file')) parts.push(`read ${plural(n('read_file'), 'file')}`);
   // Files, not attempts: several edits to one file count once.
@@ -283,15 +441,158 @@ function stepsSummary(calls: ToolCall[]): string {
   ).size;
   if (changed) parts.push(`changed ${plural(changed, 'file')}`);
   if (n('list_dir')) parts.push(`listed ${plural(n('list_dir'), 'folder')}`);
+  if (n('notify')) parts.push(`notified you ${n('notify') === 1 ? 'once' : `${n('notify')} times`}`);
+  if (n('delegate')) parts.push(`handed ${plural(n('delegate'), 'step')} to a worker`);
+  if (n('report')) parts.push('reported back to the task leader');
   if (calls.length > known) parts.push(plural(calls.length - known, 'other step'));
   const text = parts.join(' · ') || 'Thought process';
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+type WorkPart =
+  | { kind: 'thought'; key: string; text: string; seconds?: number }
+  | { kind: 'tool'; key: string; call: ToolCall };
+
 /**
- * One agent reply, Claude-style: the work it did (thinking, tool calls and
- * in-between notes) folded into one quiet "steps" line that expands, and the
- * final answer as plain full-width text below it.
+ * A reply in the order it was written: text the model wrote, and runs of
+ * work between (thinking and tool calls) that fold into one line.
+ */
+type Segment =
+  | { kind: 'text'; key: string; text: string; live: boolean }
+  | { kind: 'work'; key: string; parts: WorkPart[] };
+
+function segmentsOf(messages: Message[], draft: Draft | null | undefined): Segment[] {
+  const out: Segment[] = [];
+  const work = (part: WorkPart) => {
+    const tail = out[out.length - 1];
+    if (tail?.kind === 'work') tail.parts.push(part);
+    else out.push({ kind: 'work', key: `s${out.length}`, parts: [part] });
+  };
+  const text = (t: string, live: boolean) => {
+    if (t.trim()) out.push({ kind: 'text', key: `s${out.length}`, text: t, live });
+  };
+  for (const m of messages) {
+    if (m.reasoning?.trim()) work({ kind: 'thought', key: `r${m.id}`, text: m.reasoning, seconds: secondsBefore(m) });
+    text(m.content, false);
+    for (const c of m.tool_calls ?? []) work({ kind: 'tool', key: c.id, call: c });
+  }
+  if (draft) {
+    if (draft.reasoning.trim()) work({ kind: 'thought', key: 'draft-r', text: draft.reasoning });
+    text(draft.content, true);
+    // A step the model is still writing: its line shows what it is (and a
+    // file being written shows live below it) until the step is saved.
+    if (draft.tool_calls?.some((c) => c.name) && out[out.length - 1]?.kind !== 'work')
+      out.push({ kind: 'work', key: `s${out.length}`, parts: [] });
+  }
+  return out;
+}
+
+/**
+ * Text as the model writes it: in the full reading style from the first
+ * word, flowing in at an even pace instead of in bursts, with half-written
+ * Markdown held back until it's complete.
+ */
+const ReplyText = memo(function ReplyText({ text, live, writing }: { text: string; live: boolean; writing: boolean }) {
+  const shown = useSmoothText(text, live);
+  const flowing = writing || shown.length < text.length;
+  return <Markdown text={flowing ? trimPartialMarkdown(shown) : text} />;
+});
+
+function handoffOf(call: ToolCall, result: Message | undefined, running: boolean) {
+  let passed = false;
+  try {
+    passed = !!result && (JSON.parse(result.content) as { result?: string }).result === 'passed';
+  } catch {
+    // Not the checked result (an error, or no answer yet).
+  }
+  return { text: toolSummary(call, result, running), passed };
+}
+
+/** One run of work between pieces of text, folded into a line you can open. */
+function WorkGroup({
+  parts,
+  results,
+  running,
+  active,
+  status,
+  live,
+  liveWriting,
+}: {
+  parts: WorkPart[];
+  results: Map<string, Message>;
+  running: boolean;
+  /** The step the agent is on right now. */
+  active: boolean;
+  status: string;
+  live: FileChange | null;
+  liveWriting: boolean;
+}) {
+  // Follows the work (open while it's going on, folded after) until tapped.
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  // A lone step already reads in full on the folded line: opening it would say it twice.
+  const lone = parts.length === 1 && parts[0].kind === 'tool';
+  const open = userOpen ?? (active && !lone);
+  const calls = parts.flatMap((p) => (p.kind === 'tool' ? [p.call] : []));
+  const thoughts = parts.filter((p) => p.kind === 'thought');
+  // One step handed to a worker: its line names the step and how it went.
+  const handoff = calls.length === 1 && calls[0].name === 'delegate' ? handoffOf(calls[0], results.get(calls[0].id), running) : null;
+  if (!active && !calls.length) {
+    // Only thinking: the usual "Thought for 12s" row.
+    const seconds = thoughts.reduce<number | undefined>(
+      (sum, p) => (p.kind === 'thought' && p.seconds !== undefined ? (sum ?? 0) + p.seconds : sum),
+      undefined,
+    );
+    return <Reasoning text={thoughts.map((p) => (p.kind === 'thought' ? p.text.trim() : '')).join('\n\n')} seconds={seconds} />;
+  }
+  return (
+    <View>
+      <Pressable
+        onPress={() => setUserOpen(!open)}
+        style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+          styles.stepsHeader,
+          (pressed || hovered) && { backgroundColor: m3.hover },
+        ]}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+      >
+        {active ? (
+          <ActivityIndicator size="small" color={m3.primary} />
+        ) : handoff ? (
+          <Icon
+            name={handoff.passed ? 'check-circle-outline' : 'close-circle-outline'}
+            size={16}
+            color={handoff.passed ? m3.success : m3.error}
+          />
+        ) : (
+          <Icon name="check-circle-outline" size={16} color={m3.outline} />
+        )}
+        <Text style={[type.bodyMedium, styles.stepsText]} numberOfLines={1}>
+          {active ? status : handoff ? handoff.text : stepsSummary(calls)}
+        </Text>
+        {parts.length ? <Icon name={open ? 'chevron-up' : 'chevron-down'} size={18} color={m3.outline} /> : null}
+      </Pressable>
+      {open && parts.length ? (
+        <View style={styles.stepsList}>
+          {foldRuns(parts).map((p) =>
+            p.kind === 'run' ? (
+              <ToolRunRow key={p.key} calls={p.calls} results={results} running={running} />
+            ) : p.kind === 'tool' ? (
+              <ToolActivityRow key={p.key} call={p.call} result={results.get(p.call.id)} running={running} />
+            ) : (
+              <Reasoning key={p.key} text={p.text} seconds={p.seconds} />
+            ),
+          )}
+        </View>
+      ) : null}
+      {active && live ? <CodeChange change={live} live={liveWriting} /> : null}
+    </View>
+  );
+}
+
+/**
+ * One agent reply, Claude-style: text in the full reading style as it's
+ * written, with the work between it (thinking, tool calls) folded into quiet
+ * lines that expand. Nothing moves or changes size when the reply finishes.
  */
 export const AssistantTurn = memo(function AssistantTurn({
   messages,
@@ -304,23 +605,8 @@ export const AssistantTurn = memo(function AssistantTurn({
   running: boolean;
   draft?: Draft | null;
 }) {
-  // Follows the run (open while working, folded once done) until tapped.
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const open = userOpen ?? running;
-  const last = messages[messages.length - 1];
-  const lastIsAnswer = !!last && !running && !last.tool_calls?.length && !!last.content.trim();
-  const work = lastIsAnswer ? messages.slice(0, -1) : messages;
-  const steps: Step[] = [];
-  const calls: ToolCall[] = [];
-  for (const m of work) {
-    if (m.reasoning?.trim())
-      steps.push({ kind: 'thought', key: `r${m.id}`, text: m.reasoning, seconds: secondsBefore(m) });
-    if (m.content.trim()) steps.push({ kind: 'text', key: `t${m.id}`, text: m.content });
-    for (const c of m.tool_calls ?? []) {
-      steps.push({ kind: 'tool', key: c.id, call: c });
-      calls.push(c);
-    }
-  }
+  const segments = segmentsOf(messages, running ? draft : null);
+  const calls = messages.flatMap((m) => m.tool_calls ?? []);
   const pendingCall = running ? calls.find((c) => !results.get(c.id)) : undefined;
   // The file the model is writing right now, or the one waiting to be saved.
   let live: FileChange | null = null;
@@ -331,89 +617,78 @@ export const AssistantTurn = memo(function AssistantTurn({
     else if (pendingCall) live = fileChange(pendingCall.name, readArgs(pendingCall.arguments));
   }
   const liveWriting = !!live && !pendingCall;
+  const draftCall = (draft?.tool_calls ?? []).filter((c) => c.name).pop();
+  const status =
+    liveWriting && live
+      ? `${live.tool === 'write_file' ? 'Writing' : 'Editing'} ${live.path ? live.path.split(/[\\/]/).pop() : 'a file'}…`
+      : pendingCall
+        ? runStatus(calls, pendingCall, results)
+        : draftCall
+          ? runStatus(calls, { id: 'draft', ...draftCall }, results)
+          : waitingStatus(draft);
+  const tail = segments[segments.length - 1];
   const changes = running
     ? []
     : calls
         .filter((c) => results.get(c.id) && !results.get(c.id)?.is_error)
         .map((c) => fileChange(c.name, readArgs(c.arguments)))
         .filter((c): c is FileChange => !!c);
-  // While a file is being written, the words before it are a note, not the answer.
-  const liveNote = running && live && draft?.content?.trim() ? draft.content.trim() : '';
-  const answer = lastIsAnswer ? last.content : running && draft?.content && !liveNote ? draft.content : '';
-  const answerReasoning = lastIsAnswer ? last.reasoning : running && draft?.content ? draft.reasoning : '';
-  const liveStatus = liveWriting && live
-    ? `${live.tool === 'write_file' ? 'Writing' : 'Editing'} ${live.path ? live.path.split(/[\\/]/).pop() : 'a file'}…`
-    : pendingCall
-    ? toolSummary(pendingCall, undefined, true)
-    : running && !draft?.content
-      ? draft?.reasoning
-        ? thinkingStatus(draft.reasoning)
-        : 'Working…'
-      : null;
-  const answerSeconds = lastIsAnswer ? secondsBefore(last) : undefined;
-  const showSteps = calls.length > 0 || !!live || (steps.length > 0 && !answer);
-  // One fold-out for all the work, including the thinking behind the answer.
-  if (showSteps && answerReasoning?.trim())
-    steps.push({ kind: 'thought', key: 'answer-r', text: answerReasoning, seconds: answerSeconds });
+  const last = messages[messages.length - 1];
 
   return (
     <View style={styles.turn}>
-      {showSteps ? (
-        <View>
-          <Pressable
-            onPress={() => setUserOpen(!open)}
-            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
-              styles.stepsHeader,
-              (pressed || hovered) && { backgroundColor: m3.hover },
-            ]}
-            accessibilityRole="button"
-            accessibilityState={{ expanded: open }}
-          >
-            {running ? (
-              <ActivityIndicator size="small" color={m3.primary} />
-            ) : (
-              <Icon name="check-circle-outline" size={16} color={m3.outline} />
-            )}
-            <Text style={[type.bodyMedium, styles.stepsText]} numberOfLines={1}>
-              {liveStatus ?? stepsSummary(calls)}
-            </Text>
-            <Icon name={open ? 'chevron-up' : 'chevron-down'} size={18} color={m3.outline} />
-          </Pressable>
-          {open ? (
-            <View style={styles.stepsList}>
-              {steps.map((st) =>
-                st.kind === 'tool' ? (
-                  <ToolActivityRow key={st.key} call={st.call} result={results.get(st.call.id)} running={running} />
-                ) : st.kind === 'thought' ? (
-                  <Reasoning key={st.key} text={st.text} seconds={st.seconds} />
-                ) : (
-                  <Text key={st.key} selectable style={[type.bodyMedium, styles.stepNote]}>
-                    {st.text.trim()}
-                  </Text>
-                ),
-              )}
-            </View>
-          ) : null}
-          {liveNote ? <Text style={[type.bodyMedium, styles.stepNote]}>{liveNote}</Text> : null}
-          {live ? <CodeChange change={live} live={liveWriting} /> : null}
-        </View>
-      ) : null}
-      {!showSteps && answerReasoning ? <Reasoning text={answerReasoning} seconds={answerSeconds} /> : null}
-      {answer ? <Markdown text={answer} /> : null}
-      {changes.length ? <ChangesLine changes={changes} /> : null}
-      {!showSteps && !answer && running ? (
+      {segments.map((seg) =>
+        seg.kind === 'text' ? (
+          <ReplyText key={seg.key} text={seg.text} live={seg.live} writing={running && seg === tail} />
+        ) : (
+          <WorkGroup
+            key={seg.key}
+            parts={seg.parts}
+            results={results}
+            running={running}
+            active={running && seg === tail}
+            status={status}
+            live={live}
+            liveWriting={liveWriting}
+          />
+        ),
+      )}
+      {running && !tail ? (
         <View style={styles.typing}>
           <ActivityIndicator size="small" color={m3.primary} />
           <Text style={[type.bodyMedium, styles.stepsText]} numberOfLines={1}>
-            {draft?.reasoning ? thinkingStatus(draft.reasoning) : 'Working…'}
+            {waitingStatus(draft)}
           </Text>
         </View>
       ) : null}
+      {changes.length ? <ChangesLine changes={changes} /> : null}
+      {!running && last && !last.tool_calls?.length && last.stats ? <ReplyMeta stats={last.stats} /> : null}
     </View>
   );
 });
 
-export function DraftBlock({ content, reasoning }: { content: string; reasoning: string }) {
+/** What the agent is on: "Reading 18 files · UnitCard.tsx" when it's partway through a run. */
+function runStatus(calls: ToolCall[], call: ToolCall, results: Map<string, Message>): string {
+  const run = runLength(calls, call);
+  return run.length > 1 ? groupSummary(run, results, true) : toolSummary(call, undefined, true);
+}
+
+/** "Qwen3-4B · 52 tok/s · quick": which model answered, and how fast. */
+function ReplyMeta({ stats }: { stats: ReplyStats }) {
+  const parts = [stats.model.replace(/\.gguf$/i, '')];
+  if (stats.tokens_per_sec) parts.push(`${Math.round(stats.tokens_per_sec)} tok/s`);
+  if (stats.route) parts.push(stats.route === 'quick' ? 'quick question' : 'big model');
+  return (
+    <View style={styles.replyMeta} accessibilityLabel={`Answered by ${parts.join(', ')}`}>
+      <Icon name={stats.route === 'quick' ? 'lightning-bolt-outline' : 'chip'} size={13} color={m3.outline} />
+      <Text style={[type.bodySmall, styles.replyMetaText]} numberOfLines={1}>
+        {parts.join(' · ')}
+      </Text>
+    </View>
+  );
+}
+
+export function DraftBlock({ content, reasoning, prompt }: Draft) {
   return (
     <View style={styles.assistant}>
       {reasoning && content ? <Reasoning text={reasoning} /> : null}
@@ -423,7 +698,7 @@ export function DraftBlock({ content, reasoning }: { content: string; reasoning:
         <View style={styles.typing}>
           <ActivityIndicator size="small" color={m3.primary} />
           <Text style={[type.bodyMedium, styles.stepsText]} numberOfLines={1}>
-            {reasoning ? thinkingStatus(reasoning) : 'Working…'}
+            {waitingStatus({ content, reasoning, prompt })}
           </Text>
         </View>
       )}
@@ -432,6 +707,8 @@ export function DraftBlock({ content, reasoning }: { content: string; reasoning:
 }
 
 const styles = StyleSheet.create({
+  replyMeta: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: space.xs },
+  replyMetaText: { color: m3.outline, flexShrink: 1 },
   summary: { marginVertical: space.lg },
   summaryRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.sm, minHeight: 36 },
   summaryLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: m3.outlineVariant },
@@ -493,6 +770,12 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   stepsText: { color: m3.onSurfaceVariant, flexShrink: 1 },
+  runList: {
+    marginLeft: space.sm,
+    paddingLeft: space.md,
+    borderLeftWidth: 1,
+    borderLeftColor: m3.outlineVariant,
+  },
   stepsList: {
     marginTop: space.xs,
     marginLeft: space.xs,
@@ -502,6 +785,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   stepNote: { color: m3.onSurfaceVariant, paddingVertical: 4 },
+  toolSectionRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: space.sm },
   toolSection: { ...type.labelMedium, color: m3.outline, textTransform: 'uppercase', marginTop: space.sm },
   toolMono: {
     color: m3.onSurface,

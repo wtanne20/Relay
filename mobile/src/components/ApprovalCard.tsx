@@ -10,6 +10,7 @@ const QUESTION: Record<string, string> = {
   run_command: 'Run this command?',
   write_file: 'Write this file?',
   edit_file: 'Make this edit?',
+  fetch_url: 'Open this web page?',
 };
 
 /** Shown above the composer while the agent waits for permission. */
@@ -42,9 +43,20 @@ export function ApprovalCard({
         </View>
         <View style={styles.grow}>
           <Text style={[type.titleMedium, { color: m3.onWarningContainer }]}>
-            {QUESTION[approval.name] ?? `Allow ${approval.name}?`}
+            {approval.mcp
+              ? `Use ${approval.mcp.title || approval.mcp.tool}?`
+              : (QUESTION[approval.name] ?? `Allow ${approval.name}?`)}
           </Text>
-          {typeof path === 'string' && approval.name !== 'run_command' ? (
+          {approval.mcp ? (
+            <Text style={[type.bodyMedium, styles.path]} numberOfLines={2}>
+              From the {approval.mcp.server} MCP server
+              {approval.mcp.destructive ? '. It may change or delete things there.' : ''}
+            </Text>
+          ) : approval.via_tool ? (
+            <Text style={[type.bodyMedium, styles.path]} numberOfLines={1}>
+              From your tool {approval.via_tool}
+            </Text>
+          ) : typeof path === 'string' && approval.name !== 'run_command' ? (
             <Text style={[type.bodyMedium, styles.path]} numberOfLines={1} ellipsizeMode="middle">
               {path}
             </Text>
@@ -55,7 +67,7 @@ export function ApprovalCard({
       </View>
       <ScrollView style={styles.details} nestedScrollEnabled>
         <Text selectable style={styles.code}>
-          {approval.name === 'run_command' ? details : details.split('\n').slice(1).join('\n')}
+          {approval.name === 'run_command' || approval.mcp ? details : details.split('\n').slice(1).join('\n')}
         </Text>
       </ScrollView>
       <View style={styles.row}>
@@ -77,6 +89,16 @@ export function ApprovalCard({
           style={styles.grow}
         />
       </View>
+      {approval.suggested_rule ? (
+        <Button
+          title={`Always allow: ${lowerFirst(approval.suggested_rule.label ?? approval.suggested_rule.pattern)}`}
+          icon="check-all"
+          variant="tonal"
+          onPress={() => decide('always_allow')}
+          loading={busy === 'always_allow'}
+          disabled={busy !== null}
+        />
+      ) : null}
       <Button
         title="Allow everything for this task"
         variant="text"
@@ -87,6 +109,11 @@ export function ApprovalCard({
     </View>
   );
 }
+
+const lowerFirst = (s: string) => {
+  const t = s.length > 60 ? `${s.slice(0, 59)}…` : s;
+  return t ? t[0].toLowerCase() + t.slice(1) : t;
+};
 
 const styles = StyleSheet.create({
   card: {

@@ -1,7 +1,9 @@
-import { type ComponentRef, memo, useEffect, useRef } from 'react';
+import { type ComponentRef, memo, useEffect, useMemo, useRef } from 'react';
 import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
+import { highlightLine, languageOfFile, TOKEN_COLORS } from '../lib/highlight';
 import type { FileChange, Line } from '../lib/liveCode';
+import { CopyButton, TokenSpans } from './CopyButton';
 import { m3, mono, radius, space, type } from './theme';
 import { Icon } from './ui';
 
@@ -23,15 +25,16 @@ function Counts({ added, removed }: { added: number; removed: number }) {
   );
 }
 
-const LineRow = memo(function LineRow({ line, cursor }: { line: Line; cursor?: boolean }) {
+const LineRow = memo(function LineRow({ line, cursor, lang }: { line: Line; cursor?: boolean; lang: string | null }) {
+  const tokens = useMemo(() => highlightLine(line.text, lang), [line.text, lang]);
   const sign = line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' ';
   return (
     <View style={[styles.line, line.kind === 'add' && styles.add, line.kind === 'del' && styles.del]}>
       <Text style={[styles.sign, line.kind === 'add' && { color: m3.success }, line.kind === 'del' && { color: m3.error }]}>
         {sign}
       </Text>
-      <Text selectable style={[styles.code, line.kind === 'same' && { color: m3.onSurfaceVariant }]}>
-        {line.text || ' '}
+      <Text selectable style={[styles.code, line.kind === 'same' && styles.same]}>
+        {line.text ? <TokenSpans tokens={tokens} /> : ' '}
         {cursor ? <Text style={styles.cursor}>▍</Text> : null}
       </Text>
     </View>
@@ -48,6 +51,7 @@ export function CodeChange({ change, live, maxHeight }: { change: FileChange; li
   const phone = width < 600;
   const max = maxHeight ?? (phone ? Math.min(240, height * 0.35) : 360);
   const lines = change.lines;
+  const lang = languageOfFile(change.path);
   const from = live ? Math.max(0, lines.length - MAX_LINES) : 0;
   const shown = live ? lines.slice(from) : lines.slice(0, MAX_LINES);
   const hidden = lines.length - shown.length;
@@ -71,6 +75,16 @@ export function CodeChange({ change, live, maxHeight }: { change: FileChange; li
           {verb} <Text style={{ color: m3.onSurface }}>{change.path ? fileName(change.path) : 'a file'}</Text>
         </Text>
         <Counts added={change.added} removed={change.removed} />
+        {!live && lines.length ? (
+          <CopyButton
+            text={() =>
+              lines
+                .filter((l) => l.kind !== 'del')
+                .map((l) => l.text)
+                .join('\n')
+            }
+          />
+        ) : null}
       </View>
       {change.path && change.path !== fileName(change.path) ? (
         <Text style={styles.fullPath} numberOfLines={1}>
@@ -83,7 +97,7 @@ export function CodeChange({ change, live, maxHeight }: { change: FileChange; li
           <ScrollView horizontal nestedScrollEnabled contentContainerStyle={styles.lines}>
             <View style={styles.grow}>
               {shown.map((l, i) => (
-                <LineRow key={from + i} line={l} cursor={live && i === shown.length - 1} />
+                <LineRow key={from + i} line={l} lang={lang} cursor={live && i === shown.length - 1} />
               ))}
             </View>
           </ScrollView>
@@ -147,7 +161,8 @@ const styles = StyleSheet.create({
   add: { backgroundColor: 'rgba(157,220,156,0.10)' },
   del: { backgroundColor: 'rgba(255,180,171,0.10)' },
   sign: { width: 22, textAlign: 'center', fontFamily: mono, fontSize: 12, lineHeight: 18, color: m3.outline },
-  code: { fontFamily: mono, fontSize: 12, lineHeight: 18, color: m3.onSurface },
+  code: { fontFamily: mono, fontSize: 12, lineHeight: 18, color: TOKEN_COLORS.plain },
+  same: { opacity: 0.7 },
   cursor: { color: m3.primary },
   more: { ...type.bodySmall, color: m3.outline, paddingHorizontal: space.md, paddingVertical: 4 },
   summary: { flexDirection: 'row', alignItems: 'center', gap: space.sm, minHeight: 28 },

@@ -1,13 +1,14 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImagePicker from 'expo-image-picker';
-import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import type { RelayClient } from '../lib/api';
+import { useAuthedUri } from '../lib/authedUri';
 import { useClient } from '../lib/connection';
 import { formatBytes } from '../lib/format';
 import type { FileRef } from '../lib/types';
+import { MediaViewer, type MediaItem } from './MediaViewer';
 import { m3, radius, space, type } from './theme';
 import { Icon, IconButton, type IconName } from './ui';
 
@@ -41,6 +42,18 @@ async function fromWebFile(f: File): Promise<Incoming> {
   if (f.size > MAX_FILE_BYTES) throw new Error(`${f.name} is larger than 25 MB.`);
   const dataUrl = await readFile(f);
   return isPicture(f.type) ? { kind: 'image', dataUrl } : { kind: 'file', dataUrl, name: f.name || 'file', size: f.size };
+}
+
+/** A file on the phone, by its file:// or content:// path. */
+export type LocalFile = { uri: string; name?: string | null; mime?: string | null; size?: number | null };
+
+async function fromLocalFile(f: LocalFile & { name: string }): Promise<Incoming> {
+  const b64 = await FileSystem.readAsStringAsync(f.uri, { encoding: FileSystem.EncodingType.Base64 });
+  const mime = f.mime || 'application/octet-stream';
+  const dataUrl = `data:${mime};base64,${b64}`;
+  return isPicture(mime)
+    ? { kind: 'image', dataUrl }
+    : { kind: 'file', dataUrl, name: f.name, size: f.size ?? Math.floor((b64.length * 3) / 4) };
 }
 
 export function fileIcon(name: string): IconName {
@@ -92,6 +105,27 @@ export function useAttachments() {
     [add],
   );
 
+  /** Files already on the phone (picked, or shared from another app). */
+  const addLocal = useCallback(
+    async (local: LocalFile[]) => {
+      const out: Incoming[] = [];
+      for (const f of local) {
+        const name = f.name || 'file';
+        if (f.size && f.size > MAX_FILE_BYTES) {
+          setError(`${name} is larger than 25 MB.`);
+          continue;
+        }
+        try {
+          out.push(await fromLocalFile({ ...f, name }));
+        } catch {
+          setError(`Couldn't read ${name}.`);
+        }
+      }
+      add(out);
+    },
+    [add],
+  );
+
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
     const onPaste = (e: ClipboardEvent) => {
@@ -135,22 +169,7 @@ export function useAttachments() {
         if (source === 'file') {
           const res = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true, type: '*/*' });
           if (res.canceled) return;
-          const out: Incoming[] = [];
-          for (const a of res.assets) {
-            if (a.size && a.size > MAX_FILE_BYTES) {
-              setError(`${a.name} is larger than 25 MB.`);
-              continue;
-            }
-            const b64 = await FileSystem.readAsStringAsync(a.uri, { encoding: FileSystem.EncodingType.Base64 });
-            const mime = a.mimeType ?? 'application/octet-stream';
-            const dataUrl = `data:${mime};base64,${b64}`;
-            out.push(
-              isPicture(mime)
-                ? { kind: 'image', dataUrl }
-                : { kind: 'file', dataUrl, name: a.name || 'file', size: a.size ?? Math.floor((b64.length * 3) / 4) },
-            );
-          }
-          add(out);
+          await addLocal(res.assets.map((a) => ({ uri: a.uri, name: a.name, mime: a.mimeType, size: a.size })));
           return;
         }
         const options: ImagePicker.ImagePickerOptions = {
@@ -181,7 +200,7 @@ export function useAttachments() {
         setError(source === 'file' ? "Couldn't open that file." : "Couldn't open your pictures.");
       }
     },
-    [add, addWebFiles],
+    [add, addWebFiles, addLocal],
   );
 
   const remove = useCallback((id: string) => setItems((cur) => cur.filter((a) => a.id !== id)), []);
@@ -192,7 +211,7 @@ export function useAttachments() {
 
   const images = items.filter((a) => a.kind === 'image').map((a) => a.dataUrl);
   const files = items.flatMap((a) => (a.kind === 'file' ? [{ name: a.name, data: a.dataUrl }] : []));
-  return { items, images, files, error, setError, pick, remove, clear };
+  return { items, images, files, error, setError, pick, addLocal, remove, clear };
 }
 
 export type AttachSource = 'library' | 'camera' | 'file';
@@ -318,41 +337,13 @@ export function MessageFiles({ files }: { files: FileRef[] }) {
   );
 }
 
-/** Loads a stored picture with the token (the web can't send headers with <img>). */
-function useAuthedUri(client: RelayClient | null, name: string): string | null {
-  const [uri, setUri] = useState<string | null>(null);
-  const url = client ? client.attachmentUrl(name) : null;
-  const made = useRef<string | null>(null);
-  useEffect(() => {
-    if (!client || !url) return;
-    if (Platform.OS !== 'web') {
-      setUri(url);
-      return;
-    }
-    let alive = true;
-    fetch(url, { headers: { Authorization: `Bearer ${client.creds.token}` } })
-      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
-      .then((b) => {
-        if (!alive) return;
-        made.current = URL.createObjectURL(b);
-        setUri(made.current);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-      if (made.current) URL.revokeObjectURL(made.current);
-      made.current = null;
-    };
-  }, [client, url]);
-  return uri;
-}
+export { useAuthedUri } from '../lib/authedUri';
 
-/** A picture in a sent message; tap to see it full size. */
-export function MessagePicture({ name }: { name: string }) {
+/** A picture in a sent message; tap to see it full size and flip through the others. */
+export function MessagePicture({ name, onOpen }: { name: string; onOpen: () => void }) {
   const client = useClient();
   const uri = useAuthedUri(client, name);
   const [ratio, setRatio] = useState(4 / 3);
-  const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!uri || !client) return;
     const done = (w: number, h: number) => {
@@ -368,30 +359,37 @@ export function MessagePicture({ name }: { name: string }) {
         : { uri, headers: { Authorization: `Bearer ${client.creds.token}` } }
       : null;
   return (
+    <Pressable
+      onPress={onOpen}
+      disabled={!source}
+      accessibilityRole="imagebutton"
+      accessibilityLabel="Open picture"
+      style={[styles.picture, { aspectRatio: ratio }]}
+    >
+      {source ? <Image source={source} style={StyleSheet.absoluteFill} resizeMode="cover" /> : null}
+    </Pressable>
+  );
+}
+
+/** The pictures on a sent message, opening in the viewer together. */
+export function MessagePictures({ names }: { names: string[] }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const items = useMemo(
+    () =>
+      names.map((name, i): MediaItem => ({
+        kind: 'stored',
+        key: name,
+        name,
+        title: names.length > 1 ? `Picture ${i + 1}` : 'Picture',
+      })),
+    [names],
+  );
+  return (
     <>
-      <Pressable
-        onPress={() => setOpen(true)}
-        disabled={!source}
-        accessibilityRole="imagebutton"
-        accessibilityLabel="Open picture"
-        style={[styles.picture, { aspectRatio: ratio }]}
-      >
-        {source ? (
-          <Image
-            source={source}
-            style={StyleSheet.absoluteFill}
-            resizeMode="cover"
-          />
-        ) : null}
-      </Pressable>
-      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
-        <Pressable style={styles.viewer} onPress={() => setOpen(false)} accessibilityLabel="Close picture">
-          {source ? <Image source={source} style={styles.full} resizeMode="contain" /> : null}
-          <View style={styles.close}>
-            <Icon name="close" size={24} color="#fff" />
-          </View>
-        </Pressable>
-      </Modal>
+      {names.map((n, i) => (
+        <MessagePicture key={n} name={n} onOpen={() => setOpen(i)} />
+      ))}
+      <MediaViewer items={items} index={open} onClose={() => setOpen(null)} />
     </>
   );
 }
@@ -449,7 +447,4 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: m3.surfaceContainerHigh,
   },
-  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)', alignItems: 'center', justifyContent: 'center' },
-  full: { width: '100%', height: '100%' },
-  close: { position: 'absolute', top: 24, right: 24 },
 });

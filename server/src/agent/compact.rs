@@ -7,10 +7,27 @@ use serde_json::{Value, json};
 use crate::config::Config;
 use crate::db::Message;
 
-/// Compact once the prompt passes this share of the context.
+/// Compact once the prompt passes this share of the room (the context
+/// less what's kept free for the reply).
 pub const TRIGGER: f64 = 0.75;
-/// Recent messages kept word for word after compacting.
-pub const KEEP: f64 = 0.25;
+/// After summarizing, the prompt comes down to about this share of the
+/// room, so the agent gets real work done before the next summary. Without
+/// this gap a prompt with a big system prompt and tool list landed right
+/// back at the trigger and was summarized again on every step.
+pub const AFTER: f64 = 0.5;
+/// Clearing old tool results is enough, and nothing is summarized, when it
+/// brings the prompt under this share of the room.
+pub const AFTER_CLEARING: f64 = 0.6;
+/// Recent messages kept word for word after compacting, at the least, as a
+/// share of the context.
+pub const MIN_KEEP: f64 = 0.08;
+/// The newest tool results kept whole when older ones are cleared.
+pub const KEEP_RESULTS: usize = 3;
+/// Tool results this short aren't worth clearing.
+const SMALL_RESULT: usize = 800;
+/// What's left of a cleared tool result: its start, so the model still
+/// knows what it was.
+const CLEARED_HEAD: usize = 300;
 /// What's kept when llama-server already refused the prompt as too long.
 pub const KEEP_AFTER_OVERFLOW: f64 = 0.12;
 /// Starting guess for tokens per byte of request JSON, until llama-server
@@ -76,6 +93,58 @@ pub fn prompt_bytes(body: &Value) -> usize {
         .map(|u| u.len().saturating_sub(PICTURE_BYTES))
         .sum();
     (len(&body["messages"]) + body.get("tools").map(len).unwrap_or(0)).saturating_sub(pictures)
+}
+
+/// Size of the parts of a prompt that don't change from step to step: the
+/// system prompt (without any summary) and the tool list.
+pub fn fixed_bytes(system: &str, tools: &Value) -> usize {
+    system.len()
+        + tools
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .and_then(|a| serde_json::to_string(a).ok())
+            .map(|s| s.len())
+            .unwrap_or(0)
+}
+
+/// Tokens of recent messages to keep word for word when summarizing, so the
+/// prompt ends up near `AFTER` of the room: what's left once the fixed part
+/// and the longest summary are counted.
+pub fn keep_tokens(ctx: u64, room: f64, fixed_tokens: f64) -> f64 {
+    let summary = summary_tokens(ctx) as f64;
+    (room * AFTER - fixed_tokens - summary).max(ctx as f64 * MIN_KEEP)
+}
+
+/// The newest tool result to clear so only the last `KEEP_RESULTS` big ones
+/// stay whole. None when there's nothing more to clear.
+pub fn clear_point(rest: &[&Message]) -> Option<i64> {
+    rest.iter()
+        .filter(|m| m.role == "tool" && m.content.len() > SMALL_RESULT)
+        .rev()
+        .nth(KEEP_RESULTS)
+        .map(|m| m.id)
+}
+
+/// Shortens the big tool results up to and including message `upto` in the
+/// prompt: the model has read them already, and an old file listing or
+/// build log mostly takes up room. They stay stored and shown in full. The
+/// point only moves when the prompt gets full, so the start of the prompt
+/// stays the same between steps and llama-server can reuse what it read.
+pub fn clear_results(history: &mut [Message], upto: i64) {
+    for m in history
+        .iter_mut()
+        .filter(|m| m.role == "tool" && m.id <= upto && m.content.len() > SMALL_RESULT)
+    {
+        let mut end = CLEARED_HEAD;
+        while !m.content.is_char_boundary(end) {
+            end -= 1;
+        }
+        m.content = format!(
+            "{}\n[... cleared to save context: {} more characters of this older result. Run the tool again if you need it.]",
+            m.content[..end].trim_end(),
+            m.content[end..].chars().count()
+        );
+    }
 }
 
 /// Where to split `rest` so the kept part fits in `keep_bytes`: the start of
@@ -245,6 +314,7 @@ mod tests {
             covers_upto: None,
             images: vec![],
             files: vec![],
+            stats: None,
         }
     }
 
@@ -323,6 +393,35 @@ mod tests {
         assert!(out.iter().all(|c| c.len() <= 1100));
         let huge = vec!["z".repeat(5000)];
         assert!(chunks(&huge, 1000)[0].len() < 1000);
+    }
+
+    #[test]
+    fn clears_older_big_results_only() {
+        let big = "r".repeat(5000);
+        let mut h: Vec<Message> = (1..=6).map(|i| msg(i, "tool", &big)).collect();
+        h.push(msg(7, "tool", "small"));
+        let rest: Vec<&Message> = h.iter().collect();
+        // The three newest big results stay whole.
+        let upto = clear_point(&rest);
+        assert_eq!(upto, Some(3));
+        clear_results(&mut h, 3);
+        assert!(h[..3].iter().all(|m| m.content.len() < 500 && m.content.contains("cleared to save context")));
+        assert!(h[3..6].iter().all(|m| m.content == big));
+        assert_eq!(h[6].content, "small");
+        // Nothing new to clear once fewer big results are left.
+        let rest: Vec<&Message> = h.iter().collect();
+        assert_eq!(clear_point(&rest), None);
+    }
+
+    #[test]
+    fn keeps_room_to_work_after_summarizing() {
+        // 32k context, 8k kept for the reply, 7k of system prompt and tools.
+        let room = 24_576.0;
+        let keep = keep_tokens(32_768, room, 7000.0);
+        let after = 7000.0 + summary_tokens(32_768) as f64 + keep;
+        assert!(after < room * TRIGGER * 0.75, "{after}");
+        // A huge system prompt still keeps some messages.
+        assert_eq!(keep_tokens(32_768, room, 20_000.0), 32_768.0 * MIN_KEEP);
     }
 
     #[test]

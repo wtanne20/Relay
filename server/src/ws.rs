@@ -17,8 +17,7 @@ use crate::api::AppState;
 use crate::db;
 
 pub async fn handle(mut socket: WebSocket, state: AppState, session_id: String) {
-    // An open chat is about to be used: load the model if it was unloaded.
-    state.model.wake();
+    // Opening a chat doesn't load the model: sending a message does.
     // Subscribe before reading state so no event falls in the gap.
     let (mut rx, draft, pending) = state.agent.subscribe(&session_id);
     let sid = session_id.clone();
@@ -59,6 +58,8 @@ pub async fn handle(mut socket: WebSocket, state: AppState, session_id: String) 
         "last_message_id": last_id,
         "draft": draft,
         "pending_approval": pending,
+        "pending_question": state.agent.pending_question(&session_id),
+        "steering": state.agent.steering(&session_id),
     });
     if send_json(&mut socket, &hello).await.is_err() {
         return;
