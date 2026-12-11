@@ -2,6 +2,13 @@
 
 > Running log. **Last updated: 2026-11-09 — desktop app for Proot (arm64 .deb), v1.0.8.**
 
+## Mockups written without a code fence (2026-12-10)
+
+A local model (Qwen, in a task leader chat) wrote three `<title>…<html>…</html>` pages with no ```html fence,
+so the chat showed the raw HTML. `parseBlocks` in `Markdown.tsx` now reads a bare page as a code block: a line
+starting `<!DOCTYPE html`, `<html` or `<svg`, or a `<title>` line right before one, up to its `</html>`/`</svg>`
+(or the end of the text while it streams). MOCKUP_HINT also says to always use the fence.
+
 ## Mockup viewer (2026-12-09)
 
 Owner wants mockups to fit the view, zoom, and flip through several, like Claude's own.
