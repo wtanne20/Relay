@@ -187,11 +187,34 @@ impl Sandbox {
     pub fn contains_lexical(&self, input: &str) -> bool {
         match self.join(input) {
             Ok(p) => {
-                // Use canonical form when the path exists (follows symlinks).
-                let p = dunce::canonicalize(&p).unwrap_or(p);
+                // Canonical form of the deepest part that exists (follows
+                // symlinks and, on Windows, short 8.3 names like RUNNER~1).
+                let p = canonical_prefix(&p);
                 p.starts_with(&self.root) || self.extra.iter().any(|e| e.write && e.covers(&p))
             }
             Err(_) => false,
+        }
+    }
+}
+
+/// Canonicalizes the deepest existing ancestor of `p` and puts the missing
+/// rest back on (unchanged when nothing of it exists).
+fn canonical_prefix(p: &Path) -> PathBuf {
+    let mut existing = p;
+    let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
+    loop {
+        if let Ok(mut canon) = dunce::canonicalize(existing) {
+            for part in rest.iter().rev() {
+                canon.push(part);
+            }
+            return canon;
+        }
+        match (existing.file_name(), existing.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                existing = parent;
+            }
+            _ => return p.to_path_buf(),
         }
     }
 }
