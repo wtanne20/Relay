@@ -253,7 +253,37 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
     let looping = messages
         .iter()
         .any(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.starts_with("loop:")));
-    if looping && !user_text.starts_with("(Relay) Stop working") {
+    // "browse": a model that looks around before it answers, many reads in a
+    // row, for trying how runs of the same step show in the chat.
+    let browsing = !leading && user_text.to_lowercase().starts_with("browse");
+    const BROWSE: &[(&str, &str)] = &[
+        ("list_dir", "."),
+        ("list_dir", "src"),
+        ("read_file", "src/App.tsx"),
+        ("read_file", "src/types.ts"),
+        ("read_file", "src/data/units.ts"),
+        ("read_file", "src/data/factions.ts"),
+        ("read_file", "src/data/weapons.ts"),
+        ("read_file", "src/store/armyStore.ts"),
+        ("read_file", "src/hooks/usePoints.ts"),
+        ("read_file", "src/components/ArmyList.tsx"),
+        ("read_file", "src/components/UnitRow.tsx"),
+        ("read_file", "src/screens/ArmyScreen.tsx"),
+        ("read_file", "src/utils/points.ts"),
+        ("read_file", "src/components/UnitCard.tsx"),
+        ("fetch_url", "https://reactnative.dev/docs/flatlist"),
+        ("fetch_url", "https://reactnative.dev/docs/sectionlist"),
+        ("fetch_url", "https://docs.expo.dev/router/introduction"),
+    ];
+    if browsing && delegated < BROWSE.len() {
+        delay = Duration::from_millis(150);
+        let (name, arg) = BROWSE[delegated];
+        let args = if name == "fetch_url" { json!({"url": arg}) } else { json!({"path": arg}) };
+        // Like most models, no text between the calls.
+        chunks.extend(tool_call_chunks(&format!("call_{n}"), name, &args).into_iter().skip(1));
+    } else if browsing {
+        chunks.extend(text_chunks("I've looked through the project. A roster screen fits best next to ArmyScreen, using `unitCost` from points.ts."));
+    } else if looping && !user_text.starts_with("(Relay) Stop working") {
         chunks.extend(tool_call_chunks(&format!("call_{n}"), "list_dir", &json!({"path": "."})));
     } else if looping {
         chunks.extend(text_chunks("Wrapped up: the folder listing never changed."));

@@ -1,7 +1,7 @@
 import { memo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { toolDetails, toolSummary } from '../lib/format';
+import { groupSummary, groupsInARow, stepLabel, toolDetails, toolSummary } from '../lib/format';
 import { fileChange, partialArgs, readArgs, type FileChange } from '../lib/liveCode';
 import type { Draft, Message, ReplyStats, ToolCall } from '../lib/types';
 import { MessageFiles, MessagePictures } from './Attachments';
@@ -220,15 +220,18 @@ export const ToolActivityRow = memo(function ToolActivityRow({
   call,
   result,
   running,
+  inRun,
 }: {
   call: ToolCall;
   result?: Message;
   running: boolean;
+  /** One of a run of the same step: the line names only what it was about. */
+  inRun?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const pending = !result;
   const failed = result?.is_error === true;
-  const summary = toolSummary(call, result, running);
+  const summary = inRun ? `${stepLabel(call)}${failed ? ' — failed' : ''}` : toolSummary(call, result, running);
   const iconColor = pending ? m3.primary : failed ? m3.error : m3.success;
   const content = result?.content ?? '';
   const shown = content.length > MAX_RESULT_CHARS ? `${content.slice(0, MAX_RESULT_CHARS)}\n… (truncated)` : content;
@@ -242,7 +245,7 @@ export const ToolActivityRow = memo(function ToolActivityRow({
         accessibilityLabel={summary}
         accessibilityState={{ expanded: open }}
       >
-        <Icon name={TOOL_ICON[call.name] ?? 'wrench-outline'} size={16} color={m3.onSurfaceVariant} />
+        <Icon name={TOOL_ICON[call.name] ?? 'wrench-outline'} size={inRun ? 14 : 16} color={inRun ? m3.outline : m3.onSurfaceVariant} />
         <Text
           style={[type.bodyMedium, styles.toolSummary, failed && { color: m3.error }]}
           numberOfLines={open ? undefined : 1}
@@ -291,6 +294,87 @@ export const ToolActivityRow = memo(function ToolActivityRow({
     </View>
   );
 });
+
+/**
+ * Several of the same step back to back (18 file reads, 6 web pages) folded
+ * into one line that counts them and names the latest; it opens to a short
+ * row per step, and each of those opens to what it returned.
+ */
+function ToolRunRow({ calls, results, running }: { calls: ToolCall[]; results: Map<string, Message>; running: boolean }) {
+  const [open, setOpen] = useState(false);
+  const pending = running && calls.some((c) => !results.get(c.id));
+  const failed = calls.some((c) => results.get(c.id)?.is_error);
+  const summary = groupSummary(calls, results, running);
+  const name = calls[calls.length - 1].name;
+  return (
+    <View>
+      <Pressable
+        onPress={() => setOpen((o) => !o)}
+        style={({ pressed }) => [styles.toolHeader, pressed && { opacity: 0.7 }]}
+        accessibilityRole="button"
+        accessibilityLabel={summary}
+        accessibilityState={{ expanded: open }}
+      >
+        <Icon
+          name={name === 'read_file' ? 'file-document-multiple-outline' : (TOOL_ICON[name] ?? 'wrench-outline')}
+          size={16}
+          color={m3.onSurfaceVariant}
+        />
+        <Text style={[type.bodyMedium, styles.toolSummary]} numberOfLines={1}>
+          {summary}
+        </Text>
+        {pending ? (
+          <ActivityIndicator size="small" color={m3.primary} />
+        ) : failed ? (
+          <Icon name="alert-circle-outline" size={16} color={m3.error} />
+        ) : null}
+        <Icon name={open ? 'chevron-up' : 'chevron-down'} size={16} color={m3.outline} />
+      </Pressable>
+      {open ? (
+        <View style={styles.runList}>
+          {calls.map((c) => (
+            <ToolActivityRow key={c.id} call={c} result={results.get(c.id)} running={running} inRun />
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+type ListItem = WorkPart | { kind: 'run'; key: string; calls: ToolCall[] };
+
+/** Folds back-to-back calls of the same tool (two or more) into one run. */
+function foldRuns(parts: WorkPart[]): ListItem[] {
+  const out: ListItem[] = [];
+  for (const p of parts) {
+    const tail = out[out.length - 1];
+    if (p.kind === 'tool' && groupsInARow(p.call.name)) {
+      if (tail?.kind === 'run' && tail.calls[0].name === p.call.name) {
+        tail.calls.push(p.call);
+        continue;
+      }
+      if (tail?.kind === 'tool' && tail.call.name === p.call.name) {
+        out[out.length - 1] = { kind: 'run', key: tail.key, calls: [tail.call, p.call] };
+        continue;
+      }
+    }
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * The run a call belongs to: the calls of the same tool right before it, and
+ * itself. A call the model is still writing isn't saved yet: it comes next.
+ */
+function runLength(saved: ToolCall[], call: ToolCall): ToolCall[] {
+  const calls = saved.includes(call) ? saved : [...saved, call];
+  const i = calls.indexOf(call);
+  if (!groupsInARow(call.name)) return [call];
+  let start = i;
+  while (start > 0 && calls[start - 1].name === call.name) start--;
+  return calls.slice(start, i + 1);
+}
 
 export const AssistantBlock = memo(function AssistantBlock({
   message,
@@ -489,8 +573,10 @@ function WorkGroup({
       </Pressable>
       {open && parts.length ? (
         <View style={styles.stepsList}>
-          {parts.map((p) =>
-            p.kind === 'tool' ? (
+          {foldRuns(parts).map((p) =>
+            p.kind === 'run' ? (
+              <ToolRunRow key={p.key} calls={p.calls} results={results} running={running} />
+            ) : p.kind === 'tool' ? (
               <ToolActivityRow key={p.key} call={p.call} result={results.get(p.call.id)} running={running} />
             ) : (
               <Reasoning key={p.key} text={p.text} seconds={p.seconds} />
@@ -536,9 +622,9 @@ export const AssistantTurn = memo(function AssistantTurn({
     liveWriting && live
       ? `${live.tool === 'write_file' ? 'Writing' : 'Editing'} ${live.path ? live.path.split(/[\\/]/).pop() : 'a file'}…`
       : pendingCall
-        ? toolSummary(pendingCall, undefined, true)
+        ? runStatus(calls, pendingCall, results)
         : draftCall
-          ? toolSummary({ id: 'draft', ...draftCall }, undefined, true)
+          ? runStatus(calls, { id: 'draft', ...draftCall }, results)
           : waitingStatus(draft);
   const tail = segments[segments.length - 1];
   const changes = running
@@ -580,6 +666,12 @@ export const AssistantTurn = memo(function AssistantTurn({
     </View>
   );
 });
+
+/** What the agent is on: "Reading 18 files · UnitCard.tsx" when it's partway through a run. */
+function runStatus(calls: ToolCall[], call: ToolCall, results: Map<string, Message>): string {
+  const run = runLength(calls, call);
+  return run.length > 1 ? groupSummary(run, results, true) : toolSummary(call, undefined, true);
+}
 
 /** "Qwen3-4B · 52 tok/s · quick": which model answered, and how fast. */
 function ReplyMeta({ stats }: { stats: ReplyStats }) {
@@ -678,6 +770,12 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   stepsText: { color: m3.onSurfaceVariant, flexShrink: 1 },
+  runList: {
+    marginLeft: space.sm,
+    paddingLeft: space.md,
+    borderLeftWidth: 1,
+    borderLeftColor: m3.outlineVariant,
+  },
   stepsList: {
     marginTop: space.xs,
     marginLeft: space.xs,
