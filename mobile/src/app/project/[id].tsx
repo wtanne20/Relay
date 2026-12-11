@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LocationChip } from '../../components/Location';
 import { ModelChip, ModelSheet, modelLabel } from '../../components/ModelPicker';
+import { ProjectFiles } from '../../components/ProjectFiles';
 import { Sheet } from '../../components/Sheet';
 import { Spinner } from '../../components/Spinner';
 import { m3, radius, space, type } from '../../components/theme';
@@ -320,6 +321,7 @@ export default function SessionsScreen() {
                 </Text>
               </View>
             ) : null}
+            {!plain && project ? <ProjectFiles project={project} onChange={setProject} /> : null}
             {sessions && (sessions.length > 0 || !plain) ? (
               <View style={styles.sectionRow}>
                 <Text style={[type.titleSmall, styles.section, styles.grow]}>Recent chats</Text>

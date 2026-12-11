@@ -151,16 +151,25 @@ export function OfflineBanner({ device }: { device: Device | undefined }) {
   return <Banner message={`${device.name} is offline. Open Relay on it (and check Tailscale), then try again.`} />;
 }
 
-/** The current folder with an "up" button, and the folders inside it to open. */
+/**
+ * The current folder with an "up" button, and the folders inside it to open.
+ * With `onPickFile`, the folder's files are listed too and can be picked.
+ */
 export function FolderBrowser({
   folder,
   browsing,
   onBrowse,
+  pickedFile,
+  onPickFile,
 }: {
   folder: FolderListing | null;
   browsing: boolean;
   onBrowse: (path: string) => void;
+  /** The full path of the file picked, if any. */
+  pickedFile?: string | null;
+  onPickFile?: (path: string) => void;
 }) {
+  const files = onPickFile ? (folder?.files ?? []) : [];
   if (!folder) return browsing ? <ActivityIndicator color={m3.primary} style={styles.loading} /> : null;
   const atRoot = folder.path.replace(/[\\/]+$/, '') === folder.root.replace(/[\\/]+$/, '');
   return (
@@ -179,7 +188,9 @@ export function FolderBrowser({
         {browsing ? <ActivityIndicator size="small" color={m3.primary} /> : null}
       </View>
       <ScrollView style={styles.folderList}>
-        {folder.folders.length === 0 ? <Text style={[type.bodySmall, styles.empty]}>No folders inside.</Text> : null}
+        {folder.folders.length === 0 && files.length === 0 ? (
+          <Text style={[type.bodySmall, styles.empty]}>{onPickFile ? 'Empty folder.' : 'No folders inside.'}</Text>
+        ) : null}
         {folder.folders.map((name) => (
           <Pressable
             key={name}
@@ -195,6 +206,26 @@ export function FolderBrowser({
             <Icon name="chevron-right" size={18} color={m3.outline} />
           </Pressable>
         ))}
+        {files.map((name) => {
+          const full = joinPath(folder.path, name);
+          const on = !!pickedFile && samePath(pickedFile, full);
+          return (
+            <Pressable
+              key={`f:${name}`}
+              onPress={() => onPickFile?.(full)}
+              style={({ pressed }) => [styles.folderRow, on && styles.fileOn, pressed && styles.pressed]}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: on }}
+              accessibilityLabel={`File ${name}`}
+            >
+              <Icon name="file-outline" size={18} color={on ? m3.onSecondaryContainer : m3.onSurfaceVariant} />
+              <Text style={[type.bodyMedium, styles.grow, on && { color: m3.onSecondaryContainer }]} numberOfLines={1}>
+                {name}
+              </Text>
+              {on ? <Icon name="check" size={18} color={m3.onSecondaryContainer} /> : null}
+            </Pressable>
+          );
+        })}
       </ScrollView>
     </View>
   );
@@ -271,5 +302,6 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   empty: { color: m3.onSurfaceVariant, padding: space.lg },
+  fileOn: { backgroundColor: m3.secondaryContainer },
   grow: { flex: 1, minWidth: 0 },
 });

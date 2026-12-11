@@ -2289,6 +2289,42 @@ struct UpdateProject {
     device_id: Option<String>,
     /// Hide the project (and its chats) from the lists, or restore it.
     archived: Option<bool>,
+    /// Replaces the other folders and files on this computer that the
+    /// project's chats can use.
+    extra_paths: Option<Vec<db::ExtraPath>>,
+}
+
+/// Checks the folders and files added to a project: each must exist on this
+/// computer, outside the project folder, listed once. Paths come back canonical.
+fn validate_extra_paths(project_path: &str, list: Vec<db::ExtraPath>) -> ApiResult<Vec<db::ExtraPath>> {
+    if list.len() > 50 {
+        return Err(ApiError::BadRequest("add at most 50 folders and files".into()));
+    }
+    let root = dunce::canonicalize(project_path).ok();
+    let mut out: Vec<db::ExtraPath> = Vec::new();
+    for e in list {
+        let trimmed = e.path.trim().trim_matches('"');
+        let p = Path::new(trimmed);
+        if !p.is_absolute() {
+            return Err(ApiError::BadRequest(format!(
+                "use a full path (for example C:\\Users\\me\\Documents): {trimmed}"
+            )));
+        }
+        let canon = dunce::canonicalize(p).map_err(|_| {
+            ApiError::BadRequest(format!("{trimmed} does not exist on this computer"))
+        })?;
+        if root.as_ref().is_some_and(|r| canon.starts_with(r)) {
+            return Err(ApiError::BadRequest(format!(
+                "{trimmed} is already inside the project folder"
+            )));
+        }
+        let path = canon.to_string_lossy().into_owned();
+        if out.iter().any(|o| o.path == path) {
+            continue;
+        }
+        out.push(db::ExtraPath { path, write: e.write });
+    }
+    Ok(out)
 }
 
 /// `Some("")` clears the choice; otherwise it must be a .gguf file on the PC.
@@ -2463,6 +2499,17 @@ fn with_location(s: &AppInner, p: &db::Project, devices: &[crate::device::Device
     };
     if let Some(obj) = v.as_object_mut() {
         obj.insert("location".into(), location);
+        // Says what each added path is now, so the app can show it.
+        if let Some(Value::Array(extras)) = obj.get_mut("extra_paths") {
+            for e in extras.iter_mut() {
+                let kind = match e["path"].as_str().map(Path::new) {
+                    Some(p) if p.is_dir() => "folder",
+                    Some(p) if p.is_file() => "file",
+                    _ => "missing",
+                };
+                e["kind"] = json!(kind);
+            }
+        }
     }
     v
 }
@@ -2563,7 +2610,8 @@ async fn download_project_file(
         return Ok((StatusCode::OK, headers, Body::from(bytes)).into_response());
     }
     let sandbox = crate::tools::Sandbox::new(Path::new(&project.path), &[])
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .with_extra(&project.extra_paths);
     let file = sandbox
         .resolve_existing(&path, crate::tools::Access::Read)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -2639,6 +2687,29 @@ async fn update_project(
         ));
     }
     let archived = body.archived;
+    let extra_paths = match body.extra_paths {
+        None => None,
+        Some(list) => {
+            let i = id.clone();
+            let current = s
+                .db
+                .call(move |c| db::get_project(c, &i))
+                .await?
+                .ok_or(ApiError::NotFound("project"))?;
+            if current.is_chats() {
+                return Err(ApiError::BadRequest(
+                    "plain chats have no folder; add folders to a project instead".into(),
+                ));
+            }
+            if current.device_id.as_deref().is_some_and(|d| !d.is_empty()) && !list.is_empty() {
+                return Err(ApiError::BadRequest(
+                    "this project's files are on another computer; extra folders and files work for projects on the brain".into(),
+                ));
+            }
+            let folder = body.path.clone().unwrap_or(current.path);
+            Some(validate_extra_paths(&folder, list)?)
+        }
+    };
     // A project bound to a device keeps its folder on that device, so the
     // PC can only check that it looks like an absolute path.
     let path = match body.path.as_deref() {
@@ -2671,6 +2742,9 @@ async fn update_project(
         s.db.call(move |c| {
             if let Some(a) = archived {
                 db::set_project_archived(c, &id, a)?;
+            }
+            if let Some(x) = &extra_paths {
+                db::set_project_extra_paths(c, &id, x)?;
             }
             db::update_project(
                 c,
@@ -3604,6 +3678,9 @@ struct KnowledgeBrowse {
     device_id: String,
     #[serde(default)]
     path: String,
+    /// Also list the files in the folder (for adding a file to a project).
+    #[serde(default)]
+    files: bool,
 }
 
 /// Sub-folders of a folder, for choosing one to make searchable: on a
@@ -3624,15 +3701,26 @@ async fn browse_knowledge(
     let home = crate::config::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/"));
     let path = if q.path.trim().is_empty() { home.clone() } else { std::path::PathBuf::from(q.path.trim()) };
     let listed = path.clone();
-    let folders = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
-        let mut out: Vec<String> = std::fs::read_dir(&listed)?
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| !n.starts_with('.') && !n.starts_with('$'))
-            .collect();
-        out.sort_by_key(|n| n.to_lowercase());
-        Ok(out)
+    let with_files = q.files;
+    let (folders, files) = tokio::task::spawn_blocking(move || -> std::io::Result<(Vec<String>, Vec<String>)> {
+        let mut folders = Vec::new();
+        let mut files = Vec::new();
+        for e in std::fs::read_dir(&listed)?.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name.starts_with('$') {
+                continue;
+            }
+            // Follows links, so a linked folder opens like any other.
+            let Ok(meta) = std::fs::metadata(e.path()) else { continue };
+            if meta.is_dir() {
+                folders.push(name);
+            } else if with_files && meta.is_file() {
+                files.push(name);
+            }
+        }
+        folders.sort_by_key(|n| n.to_lowercase());
+        files.sort_by_key(|n| n.to_lowercase());
+        Ok((folders, files))
     })
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -3648,5 +3736,6 @@ async fn browse_knowledge(
         "root": root,
         "home": home.display().to_string(),
         "folders": folders,
+        "files": files,
     })))
 }

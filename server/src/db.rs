@@ -36,6 +36,20 @@ pub struct Project {
     /// Hidden from the lists until restored.
     #[serde(default)]
     pub archived: bool,
+    /// Other folders and files on this computer the agent may use, besides
+    /// the project folder.
+    #[serde(default)]
+    pub extra_paths: Vec<ExtraPath>,
+}
+
+/// A folder or file outside the project folder that its chats can reach.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ExtraPath {
+    /// Absolute, canonical path on this computer.
+    pub path: String,
+    /// True: the agent may also create, change and delete files there.
+    #[serde(default)]
+    pub write: bool,
 }
 
 impl Project {
@@ -279,6 +293,9 @@ fn upgrade(conn: &Connection) -> Result<()> {
     if !has_col("projects", "device_id")? {
         conn.execute_batch("ALTER TABLE projects ADD COLUMN device_id TEXT")?;
     }
+    if !has_col("projects", "extra_paths")? {
+        conn.execute_batch("ALTER TABLE projects ADD COLUMN extra_paths TEXT")?;
+    }
     if !has_col("sessions", "model")? {
         conn.execute_batch("ALTER TABLE sessions ADD COLUMN model TEXT")?;
     }
@@ -319,7 +336,7 @@ fn upgrade(conn: &Connection) -> Result<()> {
 // ---------- projects ----------
 
 const PROJECT_COLS: &str =
-    "id, name, path, created_at, instructions, model, archived, device_id";
+    "id, name, path, created_at, instructions, model, archived, device_id, extra_paths";
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -331,6 +348,10 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         model: r.get(5)?,
         archived: r.get::<_, i64>(6)? != 0,
         device_id: r.get(7)?,
+        extra_paths: r
+            .get::<_, Option<String>>(8)?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -383,6 +404,7 @@ pub fn create_project(c: &Connection, name: &str, path: &str) -> Result<Project>
         model: None,
         archived: false,
         device_id: None,
+        extra_paths: Vec::new(),
     };
     c.execute(
         "INSERT INTO projects (id, name, path, created_at) VALUES (?1, ?2, ?3, ?4)",
@@ -430,6 +452,16 @@ pub fn update_project(
             params![d, id],
         )?;
     }
+    get_project(c, id)
+}
+
+/// Replaces the extra folders and files a project's chats can reach.
+pub fn set_project_extra_paths(c: &Connection, id: &str, paths: &[ExtraPath]) -> Result<Option<Project>> {
+    let json = if paths.is_empty() { None } else { Some(serde_json::to_string(paths)?) };
+    c.execute(
+        "UPDATE projects SET extra_paths = ?1 WHERE id = ?2 AND id != ?3",
+        params![json, id, CHATS_PROJECT_ID],
+    )?;
     get_project(c, id)
 }
 
