@@ -110,7 +110,9 @@ export default function SessionsScreen() {
     }
   };
 
-  const leaders = (sessions ?? []).filter((s) => s.kind === 'leader');
+  /** The project's task leader, pinned in its own bubble above the other chats. */
+  const leader = plain ? undefined : (sessions ?? []).find((s) => s.kind === 'leader');
+  const chats = (sessions ?? []).filter((s) => s !== leader);
   const newLeader = async () => {
     setCreating(true);
     try {
@@ -171,7 +173,11 @@ export default function SessionsScreen() {
       }`,
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete', style: 'destructive', onPress: () => bulk('delete', ids, (sid) => client.deleteSession(sid)) },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => bulk('delete', ids, (sid) => client.deleteSession(sid)),
+        },
       ],
     );
   };
@@ -205,6 +211,68 @@ export default function SessionsScreen() {
     ]);
   };
 
+  /** One chat row; `first` and `last` round the ends of its bubble. */
+  const renderRow = (item: Session, first: boolean, last: boolean) => {
+    const working = item.status === 'running';
+    const sub = working
+      ? item.kind === 'leader'
+        ? 'Leading…'
+        : workingLabel(taskNames[item.id])
+      : item.kind === 'worker' && item.status === 'idle'
+        ? 'Waiting its turn'
+        : item.status === 'error' && item.error
+          ? item.error
+          : relativeTime(item.updated_at);
+    const picked = selected.has(item.id);
+    return (
+      <View style={[styles.itemWrap, first && styles.itemFirst, last && styles.itemLast]}>
+        <View style={[styles.rowOuter, picked && styles.picked]}>
+          <Pressable
+            onPress={() =>
+              selecting
+                ? toggle(item.id)
+                : router.push({ pathname: '/session/[id]', params: { id: item.id, title: item.title } })
+            }
+            onLongPress={() => toggle(item.id)}
+            style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+            accessibilityRole={selecting ? 'checkbox' : 'button'}
+            accessibilityState={selecting ? { checked: picked } : undefined}
+            accessibilityLabel={item.title}
+            accessibilityHint={selecting ? undefined : 'Opens the chat. Press and hold to select.'}
+          >
+            {selecting ? (
+              <Icon
+                name={picked ? 'check-circle' : 'circle-outline'}
+                size={20}
+                color={picked ? m3.primary : m3.onSurfaceVariant}
+              />
+            ) : item.kind ? (
+              <Icon
+                name={item.kind === 'leader' ? 'sitemap-outline' : 'subdirectory-arrow-right'}
+                size={18}
+                color={item.kind === 'leader' ? m3.primary : m3.onSurfaceVariant}
+              />
+            ) : null}
+            <View style={styles.grow}>
+              <Text style={type.bodyLarge} numberOfLines={1}>
+                {item.title}
+              </Text>
+              <Text style={[type.bodyMedium, working && styles.working]} numberOfLines={1}>
+                {sub}
+              </Text>
+            </View>
+            {working ? <Spinner size={18} /> : null}
+            {item.status !== 'idle' && !working ? <StatusBadge status={item.status} /> : null}
+          </Pressable>
+          {selecting ? null : (
+            <IconButton icon="dots-vertical" label={`More actions for ${item.title}`} onPress={() => actions(item)} />
+          )}
+        </View>
+        {!last ? <View style={styles.divider} /> : null}
+      </View>
+    );
+  };
+
   return (
     <View style={styles.flex}>
       <Stack.Screen
@@ -221,7 +289,7 @@ export default function SessionsScreen() {
       />
       {error ? <Banner message={error} actionLabel="Retry" onAction={load} /> : null}
       <FlatList
-        data={sessions ?? []}
+        data={sessions ? chats : []}
         keyExtractor={(s) => s.id}
         extraData={selected}
         contentContainerStyle={[styles.list, page, { paddingBottom: insets.bottom + 112 }]}
@@ -252,32 +320,7 @@ export default function SessionsScreen() {
                 </Text>
               </View>
             ) : null}
-            {!plain && project ? (
-              <View style={styles.leaderCard}>
-                <View style={styles.leaderIcon}>
-                  <Icon name="sitemap-outline" size={22} color={m3.primary} />
-                </View>
-                <View style={styles.grow}>
-                  <Text style={[type.titleSmall, { color: m3.onSurface }]}>Task leader</Text>
-                  <Text style={[type.bodySmall, styles.leaderBody]}>
-                    For bigger jobs: it splits the work into small steps, hands each to a fresh worker chat and checks
-                    every result before the next one.
-                  </Text>
-                </View>
-                {leaders.length ? (
-                  <Button
-                    title="Open"
-                    variant="tonal"
-                    onPress={() =>
-                      router.push({ pathname: '/session/[id]', params: { id: leaders[0].id, title: leaders[0].title } })
-                    }
-                  />
-                ) : (
-                  <Button title="Start" variant="tonal" onPress={newLeader} loading={creating} />
-                )}
-              </View>
-            ) : null}
-            {sessions && sessions.length > 0 ? (
+            {sessions && (sessions.length > 0 || !plain) ? (
               <View style={styles.sectionRow}>
                 <Text style={[type.titleSmall, styles.section, styles.grow]}>Recent chats</Text>
                 {selecting ? (
@@ -285,6 +328,33 @@ export default function SessionsScreen() {
                 ) : (
                   <Button title="Select" variant="text" onPress={() => setSelectMode(true)} />
                 )}
+              </View>
+            ) : null}
+            {leader ? (
+              <View style={styles.leaderWrap}>{renderRow(leader, true, true)}</View>
+            ) : !plain && sessions ? (
+              <View style={[styles.itemWrap, styles.itemFirst, styles.itemLast, styles.leaderWrap]}>
+                <View style={styles.rowOuter}>
+                  <View style={styles.row}>
+                    <Icon name="sitemap-outline" size={18} color={m3.primary} />
+                    <View style={styles.grow}>
+                      <Text style={type.bodyLarge} numberOfLines={1}>
+                        Task leader
+                      </Text>
+                      <Text style={type.bodyMedium} numberOfLines={1}>
+                        For bigger jobs, step by step
+                      </Text>
+                    </View>
+                  </View>
+                  <Button
+                    title="Make"
+                    variant="tonal"
+                    onPress={newLeader}
+                    loading={creating}
+                    style={styles.make}
+                    accessibilityLabel="Make a task leader. It splits big jobs into small steps for worker chats."
+                  />
+                </View>
               </View>
             ) : null}
           </View>
@@ -306,72 +376,7 @@ export default function SessionsScreen() {
             />
           )
         }
-        renderItem={({ item, index }) => {
-          const first = index === 0;
-          const last = index === (sessions?.length ?? 0) - 1;
-          const working = item.status === 'running';
-          const sub = working
-            ? item.kind === 'leader'
-              ? 'Leading…'
-              : workingLabel(taskNames[item.id])
-            : item.kind === 'worker' && item.status === 'idle'
-              ? 'Waiting its turn'
-            : item.status === 'error' && item.error
-              ? item.error
-              : relativeTime(item.updated_at);
-          const picked = selected.has(item.id);
-          return (
-            <View style={[styles.itemWrap, first && styles.itemFirst, last && styles.itemLast]}>
-              <View style={[styles.rowOuter, picked && styles.picked]}>
-                <Pressable
-                  onPress={() =>
-                    selecting
-                      ? toggle(item.id)
-                      : router.push({ pathname: '/session/[id]', params: { id: item.id, title: item.title } })
-                  }
-                  onLongPress={() => toggle(item.id)}
-                  style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-                  accessibilityRole={selecting ? 'checkbox' : 'button'}
-                  accessibilityState={selecting ? { checked: picked } : undefined}
-                  accessibilityLabel={item.title}
-                  accessibilityHint={selecting ? undefined : 'Opens the chat. Press and hold to select.'}
-                >
-                  {selecting ? (
-                    <Icon
-                      name={picked ? 'check-circle' : 'circle-outline'}
-                      size={20}
-                      color={picked ? m3.primary : m3.onSurfaceVariant}
-                    />
-                  ) : item.kind ? (
-                    <Icon
-                      name={item.kind === 'leader' ? 'sitemap-outline' : 'subdirectory-arrow-right'}
-                      size={18}
-                      color={item.kind === 'leader' ? m3.primary : m3.onSurfaceVariant}
-                    />
-                  ) : null}
-                  <View style={styles.grow}>
-                    <Text style={type.bodyLarge} numberOfLines={1}>
-                      {item.title}
-                    </Text>
-                    <Text style={[type.bodyMedium, working && styles.working]} numberOfLines={1}>
-                      {sub}
-                    </Text>
-                  </View>
-                  {working ? <Spinner size={18} /> : null}
-                  {item.status !== 'idle' && !working ? <StatusBadge status={item.status} /> : null}
-                </Pressable>
-                {selecting ? null : (
-                  <IconButton
-                    icon="dots-vertical"
-                    label={`More actions for ${item.title}`}
-                    onPress={() => actions(item)}
-                  />
-                )}
-              </View>
-              {!last ? <View style={styles.divider} /> : null}
-            </View>
-          );
-        }}
+        renderItem={({ item, index }) => renderRow(item, index === 0, index === chats.length - 1)}
       />
       {selecting ? (
         <View style={[styles.selectBar, { bottom: insets.bottom + space.lg }]}>
@@ -380,8 +385,18 @@ export default function SessionsScreen() {
             {selected.size} selected
           </Text>
           {acting ? <ActivityIndicator color={m3.primary} /> : null}
-          <IconButton icon="archive-outline" label="Archive" onPress={archiveSelected} disabled={acting || !selected.size} />
-          <IconButton icon="delete-outline" label="Delete" onPress={deleteSelected} disabled={acting || !selected.size} />
+          <IconButton
+            icon="archive-outline"
+            label="Archive"
+            onPress={archiveSelected}
+            disabled={acting || !selected.size}
+          />
+          <IconButton
+            icon="delete-outline"
+            label="Delete"
+            onPress={deleteSelected}
+            disabled={acting || !selected.size}
+          />
         </View>
       ) : (
         <Fab
@@ -545,26 +560,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.md,
     borderRadius: radius.md,
   },
-  leaderCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.md,
-    backgroundColor: m3.surfaceContainerLow,
-    borderRadius: radius.xl,
-    paddingVertical: space.md,
-    paddingLeft: space.lg,
-    paddingRight: space.md,
-    marginBottom: space.md,
-  },
-  leaderIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    backgroundColor: m3.surfaceContainerHigh,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  leaderBody: { color: m3.onSurfaceVariant, marginTop: 2 },
+  leaderWrap: { marginBottom: space.md },
+  make: { marginRight: space.sm },
   sheetHint: { marginBottom: space.md, lineHeight: 20 },
   sheetActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: space.sm, marginTop: space.sm },
 });
