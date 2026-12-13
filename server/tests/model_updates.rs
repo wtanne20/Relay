@@ -145,7 +145,12 @@ async fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
 async fn offers_and_installs_newer_model_versions() {
     let files: Files = Default::default();
     set(&files, "acme/Tiny-GGUF", "tiny-Q4_K_M.gguf", b"chat-v1");
-    set(&files, "Comfy-Org/z_image_turbo", "split_files/vae/ae.safetensors", b"vae-v2");
+    set(
+        &files,
+        "Comfy-Org/z_image_turbo",
+        "split_files/vae/ae.safetensors",
+        b"vae-v2",
+    );
     set(&files, "someone/styles", "style.safetensors", b"style-v1");
     let hf = mock_hf(files.clone()).await;
     // SAFETY: only this test (its own binary) talks to Hugging Face.
@@ -156,7 +161,10 @@ async fn offers_and_installs_newer_model_versions() {
 
     // A model downloaded through Relay is current.
     let (s, v) = h
-        .post("/hub/downloads", json!({"repo": "acme/Tiny-GGUF", "file": "tiny-Q4_K_M.gguf"}))
+        .post(
+            "/hub/downloads",
+            json!({"repo": "acme/Tiny-GGUF", "file": "tiny-Q4_K_M.gguf"}),
+        )
         .await;
     assert_eq!(s, 202, "{v}");
     wait_for("the download", || chat.is_file()).await;
@@ -167,7 +175,10 @@ async fn offers_and_installs_newer_model_versions() {
         )
         .await;
     assert_eq!(s, 202, "{v}");
-    wait_for("the image file download", || own.join("loras/style.safetensors").is_file()).await;
+    wait_for("the image file download", || {
+        own.join("loras/style.safetensors").is_file()
+    })
+    .await;
     // A starter file from before Relay kept notes, a different size from
     // the one upstream: it's out of date.
     std::fs::create_dir_all(own.join("vae")).unwrap();
@@ -180,13 +191,23 @@ async fn offers_and_installs_newer_model_versions() {
     assert_eq!(ups[0]["repo"], "Comfy-Org/z_image_turbo");
 
     // Skipping it: not offered again until it changes again.
-    let (s, v) = h.post("/models/updates/skip", json!({"path": "vae/ae.safetensors"})).await;
+    let (s, v) = h
+        .post(
+            "/models/updates/skip",
+            json!({"path": "vae/ae.safetensors"}),
+        )
+        .await;
     assert_eq!(s, 200, "{v}");
     assert!(h.check().await.is_empty());
 
     // New versions upstream, same size or not.
     set(&files, "acme/Tiny-GGUF", "tiny-Q4_K_M.gguf", b"chat-v2");
-    set(&files, "someone/styles", "style.safetensors", b"style-v2-bigger");
+    set(
+        &files,
+        "someone/styles",
+        "style.safetensors",
+        b"style-v2-bigger",
+    );
     let ups = h.check().await;
     assert_eq!(ups.len(), 2, "{ups:?}");
     let chat_up = ups.iter().find(|u| u["kind"] == "chat").unwrap();
@@ -200,7 +221,12 @@ async fn offers_and_installs_newer_model_versions() {
     assert_eq!(s, 202, "{v}");
     assert_eq!(v["download"]["repo"], "acme/Tiny-GGUF");
     wait_for("the swap", || std::fs::read(&chat).unwrap() == b"chat-v2").await;
-    let (s, v) = h.post("/models/updates/apply", json!({"path": "loras/style.safetensors"})).await;
+    let (s, v) = h
+        .post(
+            "/models/updates/apply",
+            json!({"path": "loras/style.safetensors"}),
+        )
+        .await;
     assert_eq!(s, 202, "{v}");
     wait_for("the image swap", || {
         std::fs::read(own.join("loras/style.safetensors")).unwrap() == b"style-v2-bigger"
@@ -214,11 +240,17 @@ async fn offers_and_installs_newer_model_versions() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(h.check().await.is_empty());
-    assert!(!h.dir.join("data/models/acme/Tiny-GGUF/tiny-Q4_K_M.gguf.update").exists());
+    assert!(
+        !h.dir
+            .join("data/models/acme/Tiny-GGUF/tiny-Q4_K_M.gguf.update")
+            .exists()
+    );
     // Only the model shows in the list, not the staging file.
     let (_, v) = h.req(reqwest::Method::GET, "/models", None).await;
     assert_eq!(v["models"].as_array().unwrap().len(), 1, "{v}");
 
-    let (s, _) = h.post("/models/updates/apply", json!({"path": "nope"})).await;
+    let (s, _) = h
+        .post("/models/updates/apply", json!({"path": "nope"}))
+        .await;
     assert_eq!(s, 404);
 }

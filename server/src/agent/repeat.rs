@@ -71,11 +71,22 @@ impl RepeatGuard {
                 true
             }
             Some(s) => {
-                *s = Seen { result, same: 1, progress };
+                *s = Seen {
+                    result,
+                    same: 1,
+                    progress,
+                };
                 false
             }
             None => {
-                self.calls.insert(key, Seen { result, same: 1, progress });
+                self.calls.insert(
+                    key,
+                    Seen {
+                        result,
+                        same: 1,
+                        progress,
+                    },
+                );
                 false
             }
         }
@@ -123,7 +134,10 @@ mod tests {
         let mut g = RepeatGuard::default();
         g.ran("read_file", r#"{"path":"a","offset":1}"#, "x");
         g.ran("read_file", r#"{ "offset": 1, "path": "a" }"#, "x");
-        assert!(g.refuse("read_file", r#"{"path":"a","offset":1}"#).is_some());
+        assert!(
+            g.refuse("read_file", r#"{"path":"a","offset":1}"#)
+                .is_some()
+        );
     }
 
     #[test]

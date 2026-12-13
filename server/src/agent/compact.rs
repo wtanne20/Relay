@@ -405,7 +405,11 @@ mod tests {
         let upto = clear_point(&rest);
         assert_eq!(upto, Some(3));
         clear_results(&mut h, 3);
-        assert!(h[..3].iter().all(|m| m.content.len() < 500 && m.content.contains("cleared to save context")));
+        assert!(
+            h[..3]
+                .iter()
+                .all(|m| m.content.len() < 500 && m.content.contains("cleared to save context"))
+        );
         assert!(h[3..6].iter().all(|m| m.content == big));
         assert_eq!(h[6].content, "small");
         // Nothing new to clear once fewer big results are left.

@@ -154,7 +154,11 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
         }))
         .into_response();
     }
-    if body.pointer("/response_format/type").and_then(Value::as_str) == Some("json_schema") {
+    if body
+        .pointer("/response_format/type")
+        .and_then(Value::as_str)
+        == Some("json_schema")
+    {
         let evidence = body["messages"][1]["content"].as_str().unwrap_or("");
         let verdict = if evidence.contains("MOCK_FAIL") {
             json!({"verdict": "fail", "reason": "Mock review: the file says MOCK_FAIL."})
@@ -242,7 +246,8 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
         .and_then(|m| m["content"].as_str())
         .unwrap_or("")
         .to_string();
-    let leading = system.contains("# You are this project's task leader") && !user_text.starts_with("tool:");
+    let leading =
+        system.contains("# You are this project's task leader") && !user_text.starts_with("tool:");
     let delegated = messages[last_user..]
         .iter()
         .filter(|m| m["role"] == "tool")
@@ -250,9 +255,12 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
     let edit = user_text.to_lowercase().starts_with("change");
     // A model stuck in a loop: lists the folder again and again for as long
     // as it is offered tools.
-    let looping = messages
-        .iter()
-        .any(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.starts_with("loop:")));
+    let looping = messages.iter().any(|m| {
+        m["role"] == "user"
+            && m["content"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("loop:"))
+    });
     // "browse": a model that looks around before it answers, many reads in a
     // row, for trying how runs of the same step show in the chat.
     let browsing = !leading && user_text.to_lowercase().starts_with("browse");
@@ -278,18 +286,40 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
     if browsing && delegated < BROWSE.len() {
         delay = Duration::from_millis(150);
         let (name, arg) = BROWSE[delegated];
-        let args = if name == "fetch_url" { json!({"url": arg}) } else { json!({"path": arg}) };
+        let args = if name == "fetch_url" {
+            json!({"url": arg})
+        } else {
+            json!({"path": arg})
+        };
         // Like most models, no text between the calls.
-        chunks.extend(tool_call_chunks(&format!("call_{n}"), name, &args).into_iter().skip(1));
+        chunks.extend(
+            tool_call_chunks(&format!("call_{n}"), name, &args)
+                .into_iter()
+                .skip(1),
+        );
     } else if browsing {
         chunks.extend(text_chunks("I've looked through the project. A roster screen fits best next to ArmyScreen, using `unitCost` from points.ts."));
     } else if looping && !user_text.starts_with("(Relay) Stop working") {
-        chunks.extend(tool_call_chunks(&format!("call_{n}"), "list_dir", &json!({"path": "."})));
+        chunks.extend(tool_call_chunks(
+            &format!("call_{n}"),
+            "list_dir",
+            &json!({"path": "."}),
+        ));
     } else if looping {
         chunks.extend(text_chunks("Wrapped up: the folder listing never changed."));
     } else if leading && edit && delegated == 0 {
-        let quote: String = user_text.split(['.', '\n']).next().unwrap_or("").trim().chars().take(200).collect();
-        chunks.push(chunk(json!({"reasoning_content": "Step 1 made hello.txt, so its worker carries on."}), None));
+        let quote: String = user_text
+            .split(['.', '\n'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
+        chunks.push(chunk(
+            json!({"reasoning_content": "Step 1 made hello.txt, so its worker carries on."}),
+            None,
+        ));
         chunks.extend(tool_call_chunks(
             &format!("call_{n}"),
             "delegate",
@@ -305,7 +335,14 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
     } else if leading && edit {
         chunks.extend(text_chunks("Done: step 1's worker updated hello.txt in the same chat, and it passed the checks and the review."));
     } else if leading && delegated < 2 {
-        let quote: String = user_text.split(['.', '\n']).next().unwrap_or("").trim().chars().take(200).collect();
+        let quote: String = user_text
+            .split(['.', '\n'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
         let brief = if delegated == 0 {
             json!({
                 "goal": "Create hello.txt in the project folder containing the word hi.",
@@ -326,7 +363,10 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
                 "done_when": [{"kind": "file_contains", "path": "README.md", "text": "hello.txt"}]
             })
         };
-        chunks.push(chunk(json!({"reasoning_content": "Next step goes to a worker."}), None));
+        chunks.push(chunk(
+            json!({"reasoning_content": "Next step goes to a worker."}),
+            None,
+        ));
         chunks.extend(tool_call_chunks(&format!("call_{n}"), "delegate", &brief));
     } else if leading {
         chunks.extend(text_chunks(
@@ -337,7 +377,9 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
             .iter()
             .filter_map(|m| m.pointer("/tool_calls/0/function"))
             .filter(|f| f["name"] == "write_file")
-            .filter_map(|f| serde_json::from_str::<Value>(f["arguments"].as_str().unwrap_or("")).ok())
+            .filter_map(|f| {
+                serde_json::from_str::<Value>(f["arguments"].as_str().unwrap_or("")).ok()
+            })
             .filter_map(|a| a["path"].as_str().map(str::to_string))
             .collect();
         chunks.extend(tool_call_chunks(
@@ -437,7 +479,10 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
         } else if lower.contains("formatted answer") {
             // A Markdown reply, for trying out how answers stream in.
             delay = Duration::from_millis(35);
-            chunks.push(chunk(json!({"reasoning_content": "Lay it out with a list and some code."}), None));
+            chunks.push(chunk(
+                json!({"reasoning_content": "Lay it out with a list and some code."}),
+                None,
+            ));
             chunks.extend(text_chunks(concat!(
                 "Here's how **streaming** works in Relay.\n\n",
                 "## The steps\n\n",

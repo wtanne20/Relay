@@ -135,12 +135,16 @@ async fn main() -> Result<()> {
         } => {
             // The host keeps a tiny state file (token) next to its config so
             // re-starts reuse the same token the PC was paired with.
-            let state_path = config_path.parent().unwrap_or(Path::new(".")).join("host.toml");
+            let state_path = config_path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join("host.toml");
             let token = match token {
                 Some(t) if !t.trim().is_empty() => t,
                 _ => {
                     if let Ok(s) = std::fs::read_to_string(&state_path)
-                        && let Ok(v) = toml::from_str::<std::collections::HashMap<String, String>>(&s)
+                        && let Ok(v) =
+                            toml::from_str::<std::collections::HashMap<String, String>>(&s)
                         && let Some(t) = v.get("token")
                         && !t.trim().is_empty()
                     {
@@ -179,7 +183,13 @@ async fn main() -> Result<()> {
             }
             result
         }
-        Command::Link { brain, code, name, root, pair_only } => {
+        Command::Link {
+            brain,
+            code,
+            name,
+            root,
+            pair_only,
+        } => {
             tracing_subscriber::fmt()
                 .with_env_filter(
                     tracing_subscriber::EnvFilter::try_from_default_env()
@@ -200,7 +210,11 @@ async fn main() -> Result<()> {
                     .await?;
                     println!(
                         "\n  Paired with {} ({}).\n  This computer is \"{}\"; the agent may use {}.\n",
-                        if cfg.brain_name.is_empty() { "the brain" } else { &cfg.brain_name },
+                        if cfg.brain_name.is_empty() {
+                            "the brain"
+                        } else {
+                            &cfg.brain_name
+                        },
                         cfg.brain_url,
                         cfg.name,
                         cfg.root.display()
@@ -216,13 +230,17 @@ async fn main() -> Result<()> {
                     println!("\n  Looking for Relay brains on your tailnet...");
                     let found = relay::link::discover_brains().await;
                     if found.is_empty() {
-                        println!("  None found. Check that Relay is running on your main computer and");
+                        println!(
+                            "  None found. Check that Relay is running on your main computer and"
+                        );
                         println!("  that Tailscale is connected on both, then run:");
                     } else {
                         for b in &found {
                             println!("    {}  {}  (Relay {})", b.name, b.url, b.version);
                         }
-                        println!("\n  On the brain, open Devices > Add a computer to get a code, then run:");
+                        println!(
+                            "\n  On the brain, open Devices > Add a computer to get a code, then run:"
+                        );
                     }
                     println!("    relay link --brain <address> --code <6 digits>\n");
                     return Ok(());
@@ -233,7 +251,11 @@ async fn main() -> Result<()> {
             }
             println!(
                 "  Linking to {} at {} (Ctrl+C to stop)...",
-                if cfg.brain_name.is_empty() { "the brain" } else { &cfg.brain_name },
+                if cfg.brain_name.is_empty() {
+                    "the brain"
+                } else {
+                    &cfg.brain_name
+                },
                 cfg.brain_url
             );
             let shutdown = tokio_util::sync::CancellationToken::new();

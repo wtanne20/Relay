@@ -122,7 +122,11 @@ impl TurnBuilder {
             self.turn.gen_tokens = Some(n);
         }
         if let Some(t) = chunk.get("timings") {
-            let num = |k: &str| t.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0);
+            let num = |k: &str| {
+                t.get(k)
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && *v > 0.0)
+            };
             if let Some(n) = t.get("predicted_n").and_then(Value::as_u64) {
                 self.turn.gen_tokens = Some(n);
             }

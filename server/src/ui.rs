@@ -68,11 +68,7 @@ fn wants_html(req: &Request) -> bool {
 
 /// Serves the web UI for browser navigations and static assets; passes
 /// everything else (the API) through. Applied before the auth middleware.
-pub async fn ui_middleware(
-    State(state): State<AppState>,
-    req: Request,
-    next: Next,
-) -> Response {
+pub async fn ui_middleware(State(state): State<AppState>, req: Request, next: Next) -> Response {
     if state.web_root.is_some() && (wants_html(&req) || is_asset(req.uri().path())) {
         return serve_ui(&state, req.uri().path());
     }
@@ -140,8 +136,7 @@ fn serve_ui(state: &AppState, path: &str) -> Response {
         if html.contains("rel=\"manifest\"") || html.contains("rel='manifest'") {
             html.into_bytes()
         } else {
-            let link =
-                "<link rel=\"manifest\" href=\"/manifest.webmanifest\"/><link rel=\"apple-touch-icon\" href=\"/favicon.ico\"/><meta name=\"theme-color\" content=\"#141414\"/>";
+            let link = "<link rel=\"manifest\" href=\"/manifest.webmanifest\"/><link rel=\"apple-touch-icon\" href=\"/favicon.ico\"/><meta name=\"theme-color\" content=\"#141414\"/>";
             if let Some(pos) = html.find("</head>") {
                 let mut s = html.clone();
                 s.insert_str(pos, link);

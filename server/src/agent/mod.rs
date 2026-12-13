@@ -410,7 +410,12 @@ impl AgentManager {
 
     /// Answers the agent's question (from a quick reply, a typed answer or
     /// a notification). The answer becomes the notify tool's result.
-    pub fn answer_question(&self, session_id: &str, question_id: &str, answer: &str) -> Result<(), QuestionError> {
+    pub fn answer_question(
+        &self,
+        session_id: &str,
+        question_id: &str,
+        answer: &str,
+    ) -> Result<(), QuestionError> {
         let answer = answer.trim();
         if answer.is_empty() {
             return Err(QuestionError::Empty);
@@ -425,7 +430,10 @@ impl AgentManager {
             guard.take()
         };
         match slot {
-            Some(slot) => slot.tx.send(answer.to_string()).map_err(|_| QuestionError::NotWaiting),
+            Some(slot) => slot
+                .tx
+                .send(answer.to_string())
+                .map_err(|_| QuestionError::NotWaiting),
             None => Err(QuestionError::NotWaiting),
         }
     }
@@ -531,7 +539,12 @@ impl AgentManager {
                 .await?;
             self.emit(session_id, Event::Message { message: saved });
         }
-        self.emit(session_id, Event::Steering { pending: Vec::new() });
+        self.emit(
+            session_id,
+            Event::Steering {
+                pending: Vec::new(),
+            },
+        );
         Ok(notes.len())
     }
 
@@ -549,7 +562,8 @@ impl AgentManager {
         files: Vec<crate::files::NewFile>,
         voice: bool,
     ) -> Result<Message, StartError> {
-        self.start_run(session_id, prompt, images, files, false, voice).await
+        self.start_run(session_id, prompt, images, files, false, voice)
+            .await
     }
 
     /// Starts a queued or scheduled task. With `allow_all`, its tool calls
@@ -712,7 +726,9 @@ impl AgentManager {
                 // use the loaded model.
                 if differs
                     && (!running.is_empty()
-                        || (r == route::Route::Quick && loaded_now && same_path(&heavy_model, &loaded)))
+                        || (r == route::Route::Quick
+                            && loaded_now
+                            && same_path(&heavy_model, &loaded)))
                 {
                     wanted = Some(loaded.clone());
                 }
@@ -861,10 +877,17 @@ impl AgentManager {
             prompt: notes.join("\n\n"),
         };
         match self.db.call(move |c| crate::tasks::enqueue(c, &item)).await {
-            Ok(_) => tracing::info!(session = %session.id, "unread steering messages queued as a follow-up"),
+            Ok(_) => {
+                tracing::info!(session = %session.id, "unread steering messages queued as a follow-up")
+            }
             Err(e) => tracing::error!("could not queue unread steering messages: {e:#}"),
         }
-        self.emit(&session.id, Event::Steering { pending: Vec::new() });
+        self.emit(
+            &session.id,
+            Event::Steering {
+                pending: Vec::new(),
+            },
+        );
     }
 
     /// Cleans up after a run whose task ended without finishing normally.
@@ -885,7 +908,9 @@ impl AgentManager {
             tracing::error!(session = %session.id, "task crashed: {why}");
             (
                 "error",
-                Some(format!("Relay hit an internal error while running this task: {why}")),
+                Some(format!(
+                    "Relay hit an internal error while running this task: {why}"
+                )),
             )
         } else {
             tracing::warn!(session = %session.id, "task did not stop in time; ended it");
@@ -936,7 +961,8 @@ impl AgentManager {
         let name = task
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| session.title.clone());
-        self.pusher.notify_finished(project, &session.id, &name, status, summary);
+        self.pusher
+            .notify_finished(project, &session.id, &name, status, summary);
     }
 
     /// Requests cancellation. Returns false if nothing was running. A run
@@ -1055,7 +1081,10 @@ impl AgentManager {
             .await
             .ok()
             .flatten();
-        let name = task.clone().filter(|n| !n.trim().is_empty()).unwrap_or(title);
+        let name = task
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(title);
         // A worker's result reaches the phone through its task leader's
         // steps notification; a "Done" of its own for every step is noise.
         if session.kind == leader::KIND_WORKER {
@@ -1064,13 +1093,15 @@ impl AgentManager {
         // The agent's own "done" note says what came of it, in its words.
         if let Some((custom, message)) = done_note {
             let name = custom.unwrap_or(name);
-            self.pusher.notify_finished(&project, &session.id, &name, status, Some(message));
+            self.pusher
+                .notify_finished(&project, &session.id, &name, status, Some(message));
             return;
         }
         let summary = self
             .notice_summary(&session.id, status, error_text.as_deref(), task.is_some())
             .await;
-        self.pusher.notify_finished(&project, &session.id, &name, status, summary);
+        self.pusher
+            .notify_finished(&project, &session.id, &name, status, summary);
     }
 
     /// One or two lines on what a finished run did, for its notification.
@@ -1089,7 +1120,11 @@ impl AgentManager {
             _ => {}
         }
         let sid = session_id.to_string();
-        let history = self.db.call(move |c| db::all_messages(c, &sid)).await.ok()?;
+        let history = self
+            .db
+            .call(move |c| db::all_messages(c, &sid))
+            .await
+            .ok()?;
         let answer = history
             .iter()
             .rev()
@@ -1127,7 +1162,11 @@ impl AgentManager {
         .await;
         let brief = written.or(fallback)?;
         // A long chat answer: say it's ready, and what it comes to.
-        Some(if is_task { brief } else { format!("{}{brief}", push::READY_PREFIX) })
+        Some(if is_task {
+            brief
+        } else {
+            format!("{}{brief}", push::READY_PREFIX)
+        })
     }
 
     async fn agent_loop(
@@ -1204,10 +1243,21 @@ impl AgentManager {
                         d.name
                     )
                 })?;
-                let os = info.get("os").and_then(Value::as_str).unwrap_or("linux").to_string();
-                let shell = info.get("shell").and_then(Value::as_str).unwrap_or("sh").to_string();
+                let os = info
+                    .get("os")
+                    .and_then(Value::as_str)
+                    .unwrap_or("linux")
+                    .to_string();
+                let shell = info
+                    .get("shell")
+                    .and_then(Value::as_str)
+                    .unwrap_or("sh")
+                    .to_string();
                 let folder = if project.path.trim().is_empty() {
-                    info.get("root").and_then(Value::as_str).unwrap_or("").to_string()
+                    info.get("root")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
                 } else {
                     project.path.clone()
                 };
@@ -1222,8 +1272,15 @@ impl AgentManager {
                     machine: Some(d.name.clone()),
                 };
                 (
-                    system_prompt_with(&prompt_path, project, &folder, &found_skills, &env, agents_md)
-                        .await,
+                    system_prompt_with(
+                        &prompt_path,
+                        project,
+                        &folder,
+                        &found_skills,
+                        &env,
+                        agents_md,
+                    )
+                    .await,
                     tools::definitions(&conf.agent.tools),
                 )
             }
@@ -1349,7 +1406,10 @@ impl AgentManager {
             }
             if wrap_up.is_none() {
                 let why = if step >= conf.agent.max_steps {
-                    Some(format!("it reached the limit of {} steps", conf.agent.max_steps))
+                    Some(format!(
+                        "it reached the limit of {} steps",
+                        conf.agent.max_steps
+                    ))
                 } else if repeats.exhausted() {
                     Some("the model kept repeating the same tool calls".to_string())
                 } else {
@@ -1418,7 +1478,8 @@ impl AgentManager {
                 }
             }
             if summarize {
-                let keep = (compact::keep_tokens(ctx_tokens, room, fixed_tokens) / tokens_per_byte) as usize;
+                let keep = (compact::keep_tokens(ctx_tokens, room, fixed_tokens) / tokens_per_byte)
+                    as usize;
                 if self
                     .compact(
                         &session.id,
@@ -1443,7 +1504,10 @@ impl AgentManager {
             }
 
             if loop_guard {
-                let p = body["presence_penalty"].as_f64().unwrap_or(0.0).max(LOOP_PRESENCE_PENALTY);
+                let p = body["presence_penalty"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .max(LOOP_PRESENCE_PENALTY);
                 body["presence_penalty"] = json!(p);
             }
 
@@ -1533,18 +1597,28 @@ impl AgentManager {
             // instead of feeding the loop back; after that, say so instead of
             // passing the unfinished text off as the answer.
             let mut follow_up = None;
-            if !stopped && turn.tool_calls.is_empty() && turn.finish_reason.as_deref() == Some("length") {
+            if !stopped
+                && turn.tool_calls.is_empty()
+                && turn.finish_reason.as_deref() == Some("length")
+            {
                 // Code legitimately repeats lines, so only prose counts.
-                let looped = is_looping(&turn.reasoning) || is_looping(&outside_code(&turn.content));
+                let looped =
+                    is_looping(&turn.reasoning) || is_looping(&outside_code(&turn.content));
                 if continues < MAX_CONTINUES {
                     continues += 1;
-                    tracing::warn!(looped, "reply cut off by a full context; continuing ({continues}/{MAX_CONTINUES})");
+                    tracing::warn!(
+                        looped,
+                        "reply cut off by a full context; continuing ({continues}/{MAX_CONTINUES})"
+                    );
                     if looped {
                         loop_guard = true;
                     }
                     follow_up = Some(continue_prompt(&turn.reasoning, looped));
                 } else {
-                    tracing::warn!(looped, "reply cut off by a full context; not continuing again");
+                    tracing::warn!(
+                        looped,
+                        "reply cut off by a full context; not continuing again"
+                    );
                     turn.content.push_str(CUT_OFF_NOTE);
                 }
             }
@@ -1554,7 +1628,8 @@ impl AgentManager {
                 && !stopped
                 && turn.tool_calls.is_empty()
             {
-                turn.content.push_str(&format!("\n\n---\n*Relay: stopped early because {why}.*"));
+                turn.content
+                    .push_str(&format!("\n\n---\n*Relay: stopped early because {why}.*"));
             }
 
             let model = Some(file_name(&self.model.status().model_path))
@@ -1562,7 +1637,9 @@ impl AgentManager {
                 // A llama-server Relay didn't start, with no model set.
                 .unwrap_or_else(|| "llama-server".into());
             if let (Some(n), Some(tps)) = (turn.gen_tokens, turn.gen_per_sec) {
-                self.model.speeds().record(&model, n, tps, turn.prompt_per_sec);
+                self.model
+                    .speeds()
+                    .record(&model, n, tps, turn.prompt_per_sec);
             }
             let assistant = NewMessage {
                 role: "assistant".into(),
@@ -1624,7 +1701,9 @@ impl AgentManager {
             {
                 nudges += 1;
                 used_tools = false;
-                tracing::info!("reply announced a next step without acting; continuing ({nudges}/{MAX_NUDGES})");
+                tracing::info!(
+                    "reply announced a next step without acting; continuing ({nudges}/{MAX_NUDGES})"
+                );
                 let note = NewMessage {
                     role: CONTINUE_ROLE.into(),
                     content: NUDGE_PROMPT.into(),
@@ -1747,9 +1826,11 @@ impl AgentManager {
                         None
                     };
                     let asks = match &mcp_tool {
-                        Some((server, tool)) => {
-                            crate::mcp::needs_approval(approval_mode, tool.read_only, server.trusted)
-                        }
+                        Some((server, tool)) => crate::mcp::needs_approval(
+                            approval_mode,
+                            tool.read_only,
+                            server.trusted,
+                        ),
                         None if run_call.name == leader::TOOL_NAME => {
                             leader::needs_approval(approval_mode, &run_call.arguments)
                         }
@@ -1798,14 +1879,31 @@ impl AgentManager {
                             ),
                             is_error: true,
                         }
-                    } else if custom.is_none() && mcp_tool.is_none() && call.name == crate::notify::TOOL_NAME {
+                    } else if custom.is_none()
+                        && mcp_tool.is_none()
+                        && call.name == crate::notify::TOOL_NAME
+                    {
                         // Only talks to the user, so it never asks first.
                         self.notify_call(session, project, call, cancel).await
-                    } else if custom.is_none() && mcp_tool.is_none() && call.name == leader::REPORT_TOOL {
+                    } else if custom.is_none()
+                        && mcp_tool.is_none()
+                        && call.name == leader::REPORT_TOOL
+                    {
                         self.report_call(session, call).await
                     } else if rule_id.is_some() {
                         decision = AuditDecision::Rule;
-                        self.exec_call(session, project, ctx.as_ref(), device.as_ref(), run_call, mcp_tool.as_ref(), approval_mode == ApprovalMode::Never, cancel, &conf.agent.search_api_key).await
+                        self.exec_call(
+                            session,
+                            project,
+                            ctx.as_ref(),
+                            device.as_ref(),
+                            run_call,
+                            mcp_tool.as_ref(),
+                            approval_mode == ApprovalMode::Never,
+                            cancel,
+                            &conf.agent.search_api_key,
+                        )
+                        .await
                     } else if asks {
                         let via = custom.is_some().then(|| call.name.clone());
                         let from = mcp_tool.as_ref().map(|(server, tool)| McpCallInfo {
@@ -1814,7 +1912,10 @@ impl AgentManager {
                             title: tool.title.clone(),
                             destructive: tool.destructive,
                         });
-                        match self.ask_approval(session, project, run_call, via, from, approval, cancel).await {
+                        match self
+                            .ask_approval(session, project, run_call, via, from, approval, cancel)
+                            .await
+                        {
                             Some((Decision::Deny, note)) => {
                                 decision = AuditDecision::Denied;
                                 tools::ToolOutput {
@@ -1831,7 +1932,18 @@ impl AgentManager {
                                     decision = AuditDecision::AllowedAll;
                                     approval_mode = ApprovalMode::Never;
                                 }
-                                self.exec_call(session, project, ctx.as_ref(), device.as_ref(), run_call, mcp_tool.as_ref(), approval_mode == ApprovalMode::Never, cancel, &conf.agent.search_api_key).await
+                                self.exec_call(
+                                    session,
+                                    project,
+                                    ctx.as_ref(),
+                                    device.as_ref(),
+                                    run_call,
+                                    mcp_tool.as_ref(),
+                                    approval_mode == ApprovalMode::Never,
+                                    cancel,
+                                    &conf.agent.search_api_key,
+                                )
+                                .await
                             }
                             None => {
                                 decision = AuditDecision::Stopped;
@@ -1842,11 +1954,25 @@ impl AgentManager {
                             }
                         }
                     } else {
-                        self.exec_call(session, project, ctx.as_ref(), device.as_ref(), run_call, mcp_tool.as_ref(), approval_mode == ApprovalMode::Never, cancel, &conf.agent.search_api_key).await
+                        self.exec_call(
+                            session,
+                            project,
+                            ctx.as_ref(),
+                            device.as_ref(),
+                            run_call,
+                            mcp_tool.as_ref(),
+                            approval_mode == ApprovalMode::Never,
+                            cancel,
+                            &conf.agent.search_api_key,
+                        )
+                        .await
                     }
                 };
-                self.audit(session, project, call, decision, rule_id, output.is_error).await;
-                if !cancel.is_cancelled() && repeats.ran(&call.name, &call.arguments, &output.content) {
+                self.audit(session, project, call, decision, rule_id, output.is_error)
+                    .await;
+                if !cancel.is_cancelled()
+                    && repeats.ran(&call.name, &call.arguments, &output.content)
+                {
                     output.content.push_str(repeat::SAME_RESULT_NOTE);
                 }
                 let truncated = output.content.chars().count() > EVENT_RESULT_CHARS;
@@ -1898,9 +2024,12 @@ impl AgentManager {
     ) -> tools::ToolOutput {
         if mcp.is_none() && call.name == leader::TOOL_NAME {
             let place = leader::Place { ctx, device };
-            return self.delegate_call(session, project, call, place, allow_all, cancel).await;
+            return self
+                .delegate_call(session, project, call, place, allow_all, cancel)
+                .await;
         }
-        self.run_call(ctx, device, call, mcp, cancel, search_key).await
+        self.run_call(ctx, device, call, mcp, cancel, search_key)
+            .await
     }
 
     /// Runs a call on its MCP server, or as a built-in tool.
@@ -1952,7 +2081,8 @@ impl AgentManager {
         let name = self
             .db
             .call(move |c| {
-                let task = crate::tasks::running_task_name(c, &sid)?.filter(|n| !n.trim().is_empty());
+                let task =
+                    crate::tasks::running_task_name(c, &sid)?.filter(|n| !n.trim().is_empty());
                 Ok(task.or(db::get_session(c, &sid)?.map(|s| s.title)))
             })
             .await
@@ -1999,7 +2129,9 @@ impl AgentManager {
                         progress: None,
                     },
                 );
-                ok("Saved. It is sent when this task ends, in place of the usual \"Done\" notification. Finish your reply now.")
+                ok(
+                    "Saved. It is sent when this task ends, in place of the usual \"Done\" notification. Finish your reply now.",
+                )
             }
             crate::notify::Kind::Question => {
                 let minutes = args.wait.as_secs() / 60;
@@ -2009,11 +2141,15 @@ impl AgentManager {
                     message: args.message.clone(),
                     replies: args.replies.clone(),
                     asked_at: db::now(),
-                    until: (chrono::Utc::now() + chrono::TimeDelta::from_std(args.wait).unwrap_or_default())
-                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    until: (chrono::Utc::now()
+                        + chrono::TimeDelta::from_std(args.wait).unwrap_or_default())
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                 };
                 let (tx, rx) = oneshot::channel();
-                *lock(&question_slot) = Some(QuestionSlot { info: info.clone(), tx });
+                *lock(&question_slot) = Some(QuestionSlot {
+                    info: info.clone(),
+                    tx,
+                });
                 self.emit(&session.id, Event::Question { question: info });
                 self.pusher.notify_custom(
                     project,
@@ -2034,7 +2170,11 @@ impl AgentManager {
                 };
                 lock(&question_slot).take();
                 let (qid, saved) = (call.id.clone(), answer.clone().unwrap_or_default());
-                if let Err(e) = self.db.call(move |c| crate::tasks::answer_notice(c, &qid, &saved)).await {
+                if let Err(e) = self
+                    .db
+                    .call(move |c| crate::tasks::answer_notice(c, &qid, &saved))
+                    .await
+                {
                     tracing::warn!("could not record the answer: {e:#}");
                 }
                 self.emit(
@@ -2092,7 +2232,8 @@ impl AgentManager {
             .ok()
             .flatten()
             .unwrap_or_else(|| session.title.clone());
-        self.pusher.notify_approval(project, &session.id, &title, &call.id);
+        self.pusher
+            .notify_approval(project, &session.id, &title, &call.id);
         let answer = tokio::select! {
             r = rx => r.ok(),
             _ = cancel.cancelled() => None,
@@ -2104,7 +2245,10 @@ impl AgentManager {
                 tool_call_id: call.id.clone(),
                 approved: matches!(
                     answer,
-                    Some((Decision::Approve | Decision::ApproveAll | Decision::AlwaysAllow, _))
+                    Some((
+                        Decision::Approve | Decision::ApproveAll | Decision::AlwaysAllow,
+                        _
+                    ))
                 ),
             },
         );
@@ -2213,7 +2357,10 @@ impl AgentManager {
 
     /// The newest tool result cleared from a chat's prompt so far.
     fn cleared_upto(&self, session_id: &str) -> i64 {
-        lock(&self.cleared).get(session_id).copied().unwrap_or(i64::MIN)
+        lock(&self.cleared)
+            .get(session_id)
+            .copied()
+            .unwrap_or(i64::MIN)
     }
 
     /// Folds older messages into a summary so the rest fits in `keep_bytes`
@@ -2453,10 +2600,7 @@ async fn run_tool(
 /// Executes one tool call on a paired device, through the same HTTP tools
 /// the device host exposes. Output is formatted like the local tools so the
 /// model sees no difference.
-async fn run_on_device(
-    dc: &crate::device::DeviceClient,
-    call: &db::ToolCall,
-) -> tools::ToolOutput {
+async fn run_on_device(dc: &crate::device::DeviceClient, call: &db::ToolCall) -> tools::ToolOutput {
     let args: Value = match serde_json::from_str(if call.arguments.trim().is_empty() {
         "{}"
     } else {
@@ -2467,7 +2611,7 @@ async fn run_on_device(
             return tools::ToolOutput {
                 content: format!("error: arguments are not valid JSON ({e})"),
                 is_error: true,
-            }
+            };
         }
     };
     let str_arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
@@ -2475,7 +2619,10 @@ async fn run_on_device(
         content: format!("error: {e:#}"),
         is_error: true,
     };
-    let ok = |content: String| tools::ToolOutput { content, is_error: false };
+    let ok = |content: String| tools::ToolOutput {
+        content,
+        is_error: false,
+    };
     match call.name.as_str() {
         "list_dir" => {
             let p = str_arg("path").unwrap_or_else(|| ".".into());
@@ -2520,7 +2667,10 @@ async fn run_on_device(
             // The PC-side guard still applies, minus the delete-target check
             // (the device's own sandbox confines that folder).
             if let Some(reason) = tools::guard::check_command_remote(&cmd) {
-                return tools::ToolOutput { content: reason, is_error: true };
+                return tools::ToolOutput {
+                    content: reason,
+                    is_error: true,
+                };
             }
             let timeout = args
                 .get("timeout_seconds")
@@ -2694,28 +2844,48 @@ pub async fn build_system_prompt(
         }
     }
     let env = PromptEnv {
-        os: if cfg!(windows) { "Windows".into() } else { std::env::consts::OS.into() },
-        shell: if cfg!(windows) { "PowerShell".into() } else { "sh".into() },
+        os: if cfg!(windows) {
+            "Windows".into()
+        } else {
+            std::env::consts::OS.into()
+        },
+        shell: if cfg!(windows) {
+            "PowerShell".into()
+        } else {
+            "sh".into()
+        },
         machine: None,
     };
-    system_prompt_with(prompt_path, project, &root.display().to_string(), found, &env, agents_md).await
+    system_prompt_with(
+        prompt_path,
+        project,
+        &root.display().to_string(),
+        found,
+        &env,
+        agents_md,
+    )
+    .await
 }
 
 /// The folders and files the user added to a project, for the system prompt.
 fn extra_paths_prompt(paths: &[crate::db::ExtraPath]) -> String {
     let mut s = String::from(
-        "- Also added to this project (use these full paths with the file tools):\n",
+        "- Also added to this project (use full paths that start with these with the file tools):\n",
     );
     for e in paths {
         let p = Path::new(e.path.trim());
         let what = if p.is_file() {
             "file"
         } else if p.is_dir() {
-            "folder"
+            "folder, with every file and sub-folder inside it"
         } else {
             "missing: it no longer exists"
         };
-        let access = if e.write { "can read and change" } else { "read only" };
+        let access = if e.write {
+            "can read and change"
+        } else {
+            "read only"
+        };
         s.push_str(&format!("  - {} ({what}, {access})\n", e.path.trim()));
     }
     s
@@ -2898,7 +3068,12 @@ const THOUGHT_TAIL: usize = 3000;
 /// Short fragments ("ok", "wait") repeat naturally and are left out.
 fn segments(text: &str) -> Vec<String> {
     text.split(['\n', '.', '?', '!'])
-        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
+        .map(|s| {
+            s.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        })
         .filter(|s| s.chars().count() >= 20)
         .collect()
 }
@@ -2938,7 +3113,11 @@ fn without_repeats(text: &str) -> String {
     for line in text.split_inclusive('\n') {
         let mut kept = String::new();
         for part in line.split_inclusive(['.', '?', '!']) {
-            let key = part.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            let key = part
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
             if key.chars().count() < 20 || seen.insert(key) {
                 kept.push_str(part);
             }
@@ -2959,7 +3138,9 @@ fn continue_prompt(reasoning: &str, looped: bool) -> String {
     }
     let thought = without_repeats(reasoning);
     let chars: Vec<char> = thought.trim().chars().collect();
-    let tail: String = chars[chars.len().saturating_sub(THOUGHT_TAIL)..].iter().collect();
+    let tail: String = chars[chars.len().saturating_sub(THOUGHT_TAIL)..]
+        .iter()
+        .collect();
     let mut text = String::from(
         "(Relay) Your last reply was cut off because the context filled up. Continue from where you stopped: don't start over or repeat what you already wrote, keep your thinking short, and finish.",
     );
@@ -3132,15 +3313,21 @@ mod tests {
     fn request_uses_current_settings() {
         let mut conf = Config::default();
         assert_eq!(reply_reserve(65_536), 16_384);
-        let fresh = (0..40).map(|i| format!("Step {i}: check the file number {i} for the config value.")).collect::<Vec<_>>().join(" ");
+        let fresh = (0..40)
+            .map(|i| format!("Step {i}: check the file number {i} for the config value."))
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(!is_looping(&fresh));
-        let circle = "Wait, maybe the config is loaded from the home folder. Let me check again. ".repeat(30);
+        let circle = "Wait, maybe the config is loaded from the home folder. Let me check again. "
+            .repeat(30);
         assert!(is_looping(&format!("{fresh} {circle}")));
         let once = without_repeats(&circle);
         assert_eq!(once.matches("loaded from the home folder").count(), 1);
         assert!(continue_prompt(&circle, true).contains("loop"));
         let rows = "<div class=\"row\">an item in the list</div>\n".repeat(60);
-        assert!(!is_looping(&outside_code(&format!("Here it is:\n```html\n{rows}```\nDone."))));
+        assert!(!is_looping(&outside_code(&format!(
+            "Here it is:\n```html\n{rows}```\nDone."
+        ))));
         let carried = continue_prompt(&fresh, false);
         assert!(carried.contains("Step 39") && carried.len() < THOUGHT_TAIL + 400);
         assert_eq!(reply_reserve(8_192), 2_048);
@@ -3166,14 +3353,26 @@ mod tests {
 
     #[test]
     fn spots_a_reply_that_only_announces_its_next_step() {
-        assert!(announces_next_step("The checks pass. Now I'll route the board:"));
-        assert!(announces_next_step("ERC is clean.\n\nNext, I need to run the layout step."));
-        assert!(announces_next_step("Let me fix the courtyard overlap by moving C3."));
+        assert!(announces_next_step(
+            "The checks pass. Now I'll route the board:"
+        ));
+        assert!(announces_next_step(
+            "ERC is clean.\n\nNext, I need to run the layout step."
+        ));
+        assert!(announces_next_step(
+            "Let me fix the courtyard overlap by moving C3."
+        ));
         assert!(announces_next_step(""));
-        assert!(!announces_next_step("The board is done. Files are in fab/. Let me know if you want changes."));
+        assert!(!announces_next_step(
+            "The board is done. Files are in fab/. Let me know if you want changes."
+        ));
         assert!(!announces_next_step("Should I use a 12 V or 24 V supply?"));
-        assert!(!announces_next_step("I'll explain what each file is for.\n\nThe Gerbers go to JLCPCB and the BOM lists every part. Everything passed."));
-        assert!(!announces_next_step("```\nlet me = 1;\n```\nDone: the script is written and tested."));
+        assert!(!announces_next_step(
+            "I'll explain what each file is for.\n\nThe Gerbers go to JLCPCB and the BOM lists every part. Everything passed."
+        ));
+        assert!(!announces_next_step(
+            "```\nlet me = 1;\n```\nDone: the script is written and tested."
+        ));
     }
 
     #[test]

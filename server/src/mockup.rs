@@ -29,7 +29,8 @@ pub const CSP: &str =
 /// Put before the model's own styles (which can override it): no stray body
 /// margin, and padding and borders inside widths, so a design sized to the
 /// window fits the window instead of spilling off the right edge.
-pub const RESET: &str = "<style>html,body{margin:0}*,*::before,*::after{box-sizing:border-box}</style>";
+pub const RESET: &str =
+    "<style>html,body{margin:0}*,*::before,*::after{box-sizing:border-box}</style>";
 
 /// The page Relay renders: the model's HTML (or SVG) with the content policy
 /// first in <head>, so it applies before anything else loads.
@@ -203,7 +204,10 @@ pub async fn render(dir: &Path, id: &str, page: &str, size: (u32, u32)) -> Resul
 mod tests {
     #[test]
     fn size_hint_survives_wide_characters_after_the_meta() {
-        let src = format!("<meta name=\"relay-size\" content=\"390x844\">{}", "—".repeat(80));
+        let src = format!(
+            "<meta name=\"relay-size\" content=\"390x844\">{}",
+            "—".repeat(80)
+        );
         assert_eq!(super::size_hint(&src), (390, 844));
         let src = format!("relay-size{}", "é".repeat(80));
         assert_eq!(super::size_hint(&src), super::DEFAULT_SIZE);

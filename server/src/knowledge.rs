@@ -250,7 +250,13 @@ impl Index {
                 .query_row(
                     "SELECT indexed_at, skipped, error FROM kb_folders WHERE path = ?1",
                     [folder],
-                    |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?)),
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
+                    },
                 )
                 .optional()?
             {
@@ -341,7 +347,8 @@ impl Index {
         let mut c = self.conn()?;
         let mut known: HashMap<String, (i64, i64, i64)> = HashMap::new();
         {
-            let mut st = c.prepare("SELECT id, path, mtime, size FROM kb_files WHERE folder = ?1")?;
+            let mut st =
+                c.prepare("SELECT id, path, mtime, size FROM kb_files WHERE folder = ?1")?;
             let rows = st.query_map([folder], |r| {
                 Ok((r.get::<_, String>(1)?, (r.get(0)?, r.get(2)?, r.get(3)?)))
             })?;
@@ -379,8 +386,10 @@ impl Index {
 
         for (n, batch) in todo.chunks(BATCH).enumerate() {
             // Reading files is the slow part; do it outside the transaction.
-            let parsed: Vec<(&Found, Vec<Chunk>)> =
-                batch.iter().map(|f| (*f, chunks_of(Path::new(&f.path), f.kind))).collect();
+            let parsed: Vec<(&Found, Vec<Chunk>)> = batch
+                .iter()
+                .map(|f| (*f, chunks_of(Path::new(&f.path), f.kind)))
+                .collect();
             let _w = lock(&self.writing);
             if lock(&self.dropped).remove(folder) {
                 return Ok(());
@@ -512,7 +521,9 @@ fn walk(root: &Path) -> (Vec<Found>, u64) {
     let mut skipped = 0u64;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') || name.starts_with('~') {
@@ -531,7 +542,11 @@ fn walk(root: &Path) -> (Vec<Found>, u64) {
             let path = e.path();
             let Some(kind) = kind_of(&path) else { continue };
             let Ok(meta) = e.metadata() else { continue };
-            let max = if kind == Kind::Text { MAX_TEXT_BYTES } else { MAX_DOC_BYTES };
+            let max = if kind == Kind::Text {
+                MAX_TEXT_BYTES
+            } else {
+                MAX_DOC_BYTES
+            };
             if meta.len() == 0 || meta.len() > max {
                 continue;
             }
@@ -590,7 +605,11 @@ fn chunks_of(path: &Path, kind: Kind) -> Vec<Chunk> {
         for (i, page) in pages.iter().enumerate() {
             let n = (i + 1) as u32;
             for ch in chunk_text(page) {
-                out.push(Chunk { start: n, end: n, text: ch.text });
+                out.push(Chunk {
+                    start: n,
+                    end: n,
+                    text: ch.text,
+                });
             }
         }
         out
@@ -609,7 +628,11 @@ fn chunk_text(text: &str) -> Vec<Chunk> {
     let flush = |cur: &mut String, start: u32, end: u32, out: &mut Vec<Chunk>| {
         let t = cur.trim();
         if !t.is_empty() {
-            out.push(Chunk { start, end, text: t.to_string() });
+            out.push(Chunk {
+                start,
+                end,
+                text: t.to_string(),
+            });
         }
         cur.clear();
     };
@@ -650,9 +673,9 @@ fn floor_char(s: &str, mut i: usize) -> usize {
 }
 
 const STOP_WORDS: &[&str] = &[
-    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from", "how", "i",
-    "in", "is", "it", "me", "my", "of", "on", "or", "the", "this", "that", "to", "was", "what",
-    "when", "where", "which", "who", "why", "with", "you", "your",
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from", "how",
+    "i", "in", "is", "it", "me", "my", "of", "on", "or", "the", "this", "that", "to", "was",
+    "what", "when", "where", "which", "who", "why", "with", "you", "your",
 ];
 
 /// An FTS5 query from free text: quoted phrases stay phrases, other words
@@ -695,7 +718,9 @@ fn resolve_in(folders: &[String], path: &str) -> Result<PathBuf> {
         folders.iter().map(|f| Path::new(f).join(input)).collect()
     };
     for c in candidates {
-        let Ok(canon) = dunce::canonicalize(&c) else { continue };
+        let Ok(canon) = dunce::canonicalize(&c) else {
+            continue;
+        };
         if folders.iter().any(|f| canon.starts_with(f)) && canon.is_file() {
             return Ok(canon);
         }
@@ -705,17 +730,28 @@ fn resolve_in(folders: &[String], path: &str) -> Result<PathBuf> {
 
 /// Reads part of a document in the chosen folders: lines of a text or Word
 /// file, pages of a PDF.
-pub fn read(folders: &[String], path: &str, start: Option<u32>, end: Option<u32>) -> Result<String> {
+pub fn read(
+    folders: &[String],
+    path: &str,
+    start: Option<u32>,
+    end: Option<u32>,
+) -> Result<String> {
     let file = resolve_in(folders, path)?;
     let kind = kind_of(&file).ok_or_else(|| anyhow!("{path} is not a document Relay can read"))?;
-    let pages = document_text(&file, kind).ok_or_else(|| anyhow!("no text could be read from {path}"))?;
+    let pages =
+        document_text(&file, kind).ok_or_else(|| anyhow!("no text could be read from {path}"))?;
     let shown = file.to_string_lossy();
     if kind == Kind::Pdf {
         let total = pages.len() as u32;
         let a = start.unwrap_or(1).clamp(1, total.max(1));
         let b = end.unwrap_or(a + 2).clamp(a, total.max(1));
         let mut out = format!("{shown} (pages {a}-{b} of {total})\n");
-        for (i, p) in pages.iter().enumerate().skip((a - 1) as usize).take((b - a + 1) as usize) {
+        for (i, p) in pages
+            .iter()
+            .enumerate()
+            .skip((a - 1) as usize)
+            .take((b - a + 1) as usize)
+        {
             out.push_str(&format!("\n--- page {} ---\n{}\n", i + 1, p.trim()));
         }
         return Ok(cap(out));
@@ -724,9 +760,16 @@ pub fn read(folders: &[String], path: &str, start: Option<u32>, end: Option<u32>
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len() as u32;
     let a = start.unwrap_or(1).clamp(1, total.max(1));
-    let b = end.unwrap_or(a + DEFAULT_READ_LINES - 1).clamp(a, total.max(1));
+    let b = end
+        .unwrap_or(a + DEFAULT_READ_LINES - 1)
+        .clamp(a, total.max(1));
     let mut out = format!("{shown} (lines {a}-{b} of {total})\n");
-    for (i, l) in lines.iter().enumerate().skip((a - 1) as usize).take((b - a + 1) as usize) {
+    for (i, l) in lines
+        .iter()
+        .enumerate()
+        .skip((a - 1) as usize)
+        .take((b - a + 1) as usize)
+    {
         out.push_str(&format!("{:>5}  {l}\n", i + 1));
     }
     Ok(cap(out))
@@ -764,7 +807,11 @@ pub struct KbRequest {
 
 /// Status of each folder, refreshing those that are due (or all, with
 /// `force`). Folders that can't be used come back with an error.
-pub async fn handle_status(index: &Arc<Index>, folders: Vec<String>, force: bool) -> Vec<FolderStatus> {
+pub async fn handle_status(
+    index: &Arc<Index>,
+    folders: Vec<String>,
+    force: bool,
+) -> Vec<FolderStatus> {
     let index = Arc::clone(index);
     tokio::task::spawn_blocking(move || {
         folders
@@ -813,7 +860,6 @@ pub async fn handle_forget(index: &Arc<Index>, folder: String) -> Result<()> {
         .await
         .map_err(|e| anyhow!("{e}"))?
 }
-
 
 // ---------------------------------------------------------------- brain
 
@@ -892,7 +938,11 @@ const REMOTE_TIMEOUT: Duration = Duration::from_secs(20);
 fn norm(p: &str) -> String {
     let s = p.trim().replace('\\', "/");
     let s = s.trim_end_matches('/').to_string();
-    if s.len() >= 2 && s.as_bytes()[1] == b':' { s.to_lowercase() } else { s }
+    if s.len() >= 2 && s.as_bytes()[1] == b':' {
+        s.to_lowercase()
+    } else {
+        s
+    }
 }
 
 /// True when one folder is the other or inside it.
@@ -971,7 +1021,9 @@ impl KnowledgeBase {
     /// due are re-checked for changes in the background.
     pub async fn overview(&self) -> Result<Vec<FolderView>> {
         let computers = self.computers(self.folders().await?).await;
-        let views = futures_util::future::join_all(computers.iter().map(|c| self.status_of(c, false))).await;
+        let views =
+            futures_util::future::join_all(computers.iter().map(|c| self.status_of(c, false)))
+                .await;
         Ok(views.into_iter().flatten().collect())
     }
 
@@ -981,10 +1033,16 @@ impl KnowledgeBase {
             None => Ok(handle_status(&self.index, paths, force).await),
             Some(_) if !c.online => Err(anyhow!("{} is offline", c.name)),
             Some(dc) => {
-                let req = KbRequest { folders: paths, force, ..Default::default() };
+                let req = KbRequest {
+                    folders: paths,
+                    force,
+                    ..Default::default()
+                };
                 match tokio::time::timeout(REMOTE_TIMEOUT, dc.kb("status", &req)).await {
-                    Ok(Ok(v)) => serde_json::from_value(v.get("folders").cloned().unwrap_or_default())
-                        .map_err(|e| anyhow!("{e}")),
+                    Ok(Ok(v)) => {
+                        serde_json::from_value(v.get("folders").cloned().unwrap_or_default())
+                            .map_err(|e| anyhow!("{e}"))
+                    }
                     Ok(Err(e)) => Err(e),
                     Err(_) => Err(anyhow!("{} did not answer in time", c.name)),
                 }
@@ -994,7 +1052,11 @@ impl KnowledgeBase {
             .iter()
             .map(|f| {
                 let status = match &statuses {
-                    Ok(list) => list.iter().find(|s| s.path == f.path).cloned().unwrap_or_default(),
+                    Ok(list) => list
+                        .iter()
+                        .find(|s| s.path == f.path)
+                        .cloned()
+                        .unwrap_or_default(),
                     Err(e) => FolderStatus {
                         path: f.path.clone(),
                         exists: true,
@@ -1046,8 +1108,16 @@ impl KnowledgeBase {
             created_at: crate::db::now(),
         };
         // Check it on its computer first (and start indexing there).
-        let computer = self.computers(vec![folder.clone()]).await.pop().expect("one computer");
-        let view = self.status_of(&computer, true).await.pop().expect("one folder");
+        let computer = self
+            .computers(vec![folder.clone()])
+            .await
+            .pop()
+            .expect("one computer");
+        let view = self
+            .status_of(&computer, true)
+            .await
+            .pop()
+            .expect("one folder");
         if let Some(e) = &view.status.error {
             bail!("{e}");
         }
@@ -1074,13 +1144,24 @@ impl KnowledgeBase {
         self.db
             .call(move |c| Ok(c.execute("DELETE FROM knowledge_folders WHERE id = ?1", [fid])?))
             .await?;
-        let computer = self.computers(vec![f.clone()]).await.pop().expect("one computer");
+        let computer = self
+            .computers(vec![f.clone()])
+            .await
+            .pop()
+            .expect("one computer");
         match &computer.client {
             None => handle_forget(&self.index, f.path.clone()).await?,
             Some(dc) if computer.online => {
-                let req = KbRequest { folders: vec![f.path.clone()], ..Default::default() };
+                let req = KbRequest {
+                    folders: vec![f.path.clone()],
+                    ..Default::default()
+                };
                 if let Err(e) = dc.kb("forget", &req).await {
-                    tracing::warn!("couldn't drop the index of {} on {}: {e:#}", f.path, computer.name);
+                    tracing::warn!(
+                        "couldn't drop the index of {} on {}: {e:#}",
+                        f.path,
+                        computer.name
+                    );
                 }
             }
             Some(_) => {}
@@ -1111,7 +1192,8 @@ impl KnowledgeBase {
             let r = match &c.client {
                 None => handle_search(&self.index, req).await,
                 Some(_) if !c.online => Err(anyhow!("it is offline")),
-                Some(dc) => match tokio::time::timeout(REMOTE_TIMEOUT, dc.kb("search", &req)).await {
+                Some(dc) => match tokio::time::timeout(REMOTE_TIMEOUT, dc.kb("search", &req)).await
+                {
                     Ok(r) => r,
                     Err(_) => Err(anyhow!("it did not answer in time")),
                 },
@@ -1125,10 +1207,16 @@ impl KnowledgeBase {
                 Ok(v) => {
                     out.indexing |= v.get("indexing").and_then(Value::as_bool).unwrap_or(false);
                     let hits: Vec<Hit> =
-                        serde_json::from_value(v.get("hits").cloned().unwrap_or_default()).unwrap_or_default();
-                    out.hits.extend(hits.into_iter().map(|hit| FoundPassage { computer: c.name.clone(), hit }));
+                        serde_json::from_value(v.get("hits").cloned().unwrap_or_default())
+                            .unwrap_or_default();
+                    out.hits.extend(hits.into_iter().map(|hit| FoundPassage {
+                        computer: c.name.clone(),
+                        hit,
+                    }));
                 }
-                Err(e) => out.notes.push(format!("{}'s folders weren't searched: {e:#}", c.name)),
+                Err(e) => out
+                    .notes
+                    .push(format!("{}'s folders weren't searched: {e:#}", c.name)),
             }
         }
         out.hits.sort_by(|a, b| a.hit.score.total_cmp(&b.hit.score));
@@ -1154,7 +1242,11 @@ impl KnowledgeBase {
             order = computers.iter().collect();
         }
         // The computer whose folder holds the path goes first.
-        order.sort_by_key(|c| !c.folders.iter().any(|f| norm(path).starts_with(&norm(&f.path))));
+        order.sort_by_key(|c| {
+            !c.folders
+                .iter()
+                .any(|f| norm(path).starts_with(&norm(&f.path)))
+        });
         let mut last = anyhow!("no folders are set up for document search");
         for c in order {
             let req = KbRequest {
@@ -1167,10 +1259,12 @@ impl KnowledgeBase {
             let r = match &c.client {
                 None => handle_read(req).await,
                 Some(_) if !c.online => Err(anyhow!("{} is offline", c.name)),
-                Some(dc) => dc
-                    .kb("read", &req)
-                    .await
-                    .map(|v| v.get("text").and_then(Value::as_str).unwrap_or("").to_string()),
+                Some(dc) => dc.kb("read", &req).await.map(|v| {
+                    v.get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                }),
             };
             match r {
                 Ok(text) => return Ok(format!("On {}: {text}", c.name)),
@@ -1287,13 +1381,29 @@ pub fn format_results(query: &str, out: &SearchOutcome) -> String {
 
 /// Runs search_documents or read_document.
 pub async fn execute(kb: &KnowledgeBase, name: &str, arguments: &str) -> crate::tools::ToolOutput {
-    let err = |m: String| crate::tools::ToolOutput { content: m, is_error: true };
-    let args: Value = match serde_json::from_str(if arguments.trim().is_empty() { "{}" } else { arguments }) {
+    let err = |m: String| crate::tools::ToolOutput {
+        content: m,
+        is_error: true,
+    };
+    let args: Value = match serde_json::from_str(if arguments.trim().is_empty() {
+        "{}"
+    } else {
+        arguments
+    }) {
         Ok(v) => v,
         Err(e) => return err(format!("error: arguments are not valid JSON ({e})")),
     };
-    let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
-    let n = |k: &str| args.get(k).and_then(Value::as_u64).map(|v| v.min(u32::MAX as u64) as u32);
+    let s = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let n = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_u64)
+            .map(|v| v.min(u32::MAX as u64) as u32)
+    };
     match name {
         "search_documents" => {
             let Some(q) = s("query") else {
@@ -1301,7 +1411,10 @@ pub async fn execute(kb: &KnowledgeBase, name: &str, arguments: &str) -> crate::
             };
             let max = args.get("max_results").and_then(Value::as_u64).unwrap_or(8) as usize;
             match kb.search(q, max).await {
-                Ok(out) => crate::tools::ToolOutput { content: format_results(q, &out), is_error: false },
+                Ok(out) => crate::tools::ToolOutput {
+                    content: format_results(q, &out),
+                    is_error: false,
+                },
                 Err(e) => err(format!("error: {e:#}")),
             }
         }
@@ -1310,7 +1423,10 @@ pub async fn execute(kb: &KnowledgeBase, name: &str, arguments: &str) -> crate::
                 return err("error: missing string argument 'path'".into());
             };
             match kb.read(s("computer"), p, n("start"), n("end")).await {
-                Ok(text) => crate::tools::ToolOutput { content: text, is_error: false },
+                Ok(text) => crate::tools::ToolOutput {
+                    content: text,
+                    is_error: false,
+                },
                 Err(e) => err(format!("error: {e:#}")),
             }
         }
@@ -1332,7 +1448,10 @@ mod tests {
 
     #[test]
     fn builds_queries() {
-        assert_eq!(fts_query("tax return"), Some("\"tax\" OR \"return\"".into()));
+        assert_eq!(
+            fts_query("tax return"),
+            Some("\"tax\" OR \"return\"".into())
+        );
         assert_eq!(
             fts_query("what is my \"wifi password\"?"),
             Some("\"wifi password\"".into())
@@ -1353,13 +1472,29 @@ mod tests {
             }
         }
         let chunks = chunk_text(&text);
-        assert_eq!(chunks[0], Chunk { start: 1, end: 3, text: "# One\nintro".into() });
+        assert_eq!(
+            chunks[0],
+            Chunk {
+                start: 1,
+                end: 3,
+                text: "# One\nintro".into()
+            }
+        );
         assert_eq!(chunks[1].start, 4);
         assert!(chunks.len() > 3);
         for w in chunks.windows(2) {
-            assert!(w[1].start > w[0].end - 1, "{:?} then {:?}", w[0].start, w[1].start);
+            assert!(
+                w[1].start > w[0].end - 1,
+                "{:?} then {:?}",
+                w[0].start,
+                w[1].start
+            );
         }
-        assert!(chunks.iter().all(|c| c.text.len() <= CHUNK_TARGET * 2 + 100));
+        assert!(
+            chunks
+                .iter()
+                .all(|c| c.text.len() <= CHUNK_TARGET * 2 + 100)
+        );
         // The last line is in the last passage.
         assert!(chunks.last().unwrap().text.contains("line 199"));
         // Huge single lines are cut, not kept whole.
@@ -1376,7 +1511,11 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir_all(dir.join("notes")).unwrap();
-        std::fs::write(dir.join("notes/garden.txt"), "Plant the tomatoes after the last frost.\n").unwrap();
+        std::fs::write(
+            dir.join("notes/garden.txt"),
+            "Plant the tomatoes after the last frost.\n",
+        )
+        .unwrap();
         std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();
         std::fs::write(dir.join("node_modules/x/hotel.md"), "hotel hotel hotel").unwrap();
         std::fs::write(dir.join(".secret.md"), "hotel").unwrap();
@@ -1390,26 +1529,55 @@ mod tests {
         assert!(st.indexed_at.is_some());
         assert!(!st.indexing);
 
-        let hits = index.search(std::slice::from_ref(&folder), "which hotel did I book?", 5).unwrap();
+        let hits = index
+            .search(std::slice::from_ref(&folder), "which hotel did I book?", 5)
+            .unwrap();
         assert_eq!(hits.len(), 1, "{hits:?}");
         assert_eq!(hits[0].rel, "trip.md");
         assert_eq!((hits[0].start, hits[0].end), (1, 4));
         assert!(hits[0].text.contains("ZX81"));
         // Stemming: "planting" finds "Plant".
-        let hits = index.search(std::slice::from_ref(&folder), "planting tomato", 5).unwrap();
+        let hits = index
+            .search(std::slice::from_ref(&folder), "planting tomato", 5)
+            .unwrap();
         assert_eq!(hits[0].rel, "notes/garden.txt");
         // Other folders aren't searched.
-        assert!(index.search(&["/elsewhere".into()], "hotel", 5).unwrap().is_empty());
+        assert!(
+            index
+                .search(&["/elsewhere".into()], "hotel", 5)
+                .unwrap()
+                .is_empty()
+        );
 
         // Changes and deletions are picked up on the next pass.
         std::thread::sleep(Duration::from_millis(1100));
-        std::fs::write(dir.join("trip.md"), "# Lisbon trip\n\nHotel moved to Pestana.\n").unwrap();
+        std::fs::write(
+            dir.join("trip.md"),
+            "# Lisbon trip\n\nHotel moved to Pestana.\n",
+        )
+        .unwrap();
         std::fs::remove_file(dir.join("notes/garden.txt")).unwrap();
         index.index_now(&folder).unwrap();
         assert_eq!(index.status(&folder).files, 1);
-        assert!(index.search(std::slice::from_ref(&folder), "ZX81", 5).unwrap().is_empty());
-        assert_eq!(index.search(std::slice::from_ref(&folder), "pestana", 5).unwrap().len(), 1);
-        assert!(index.search(std::slice::from_ref(&folder), "tomatoes", 5).unwrap().is_empty());
+        assert!(
+            index
+                .search(std::slice::from_ref(&folder), "ZX81", 5)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            index
+                .search(std::slice::from_ref(&folder), "pestana", 5)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            index
+                .search(std::slice::from_ref(&folder), "tomatoes", 5)
+                .unwrap()
+                .is_empty()
+        );
 
         // Reading is confined to the chosen folders.
         let text = read(std::slice::from_ref(&folder), "trip.md", None, None).unwrap();
@@ -1417,7 +1585,15 @@ mod tests {
         assert!(read(std::slice::from_ref(&folder), "../outside.md", None, None).is_err());
         let other = temp("other");
         std::fs::write(other.join("x.md"), "nope").unwrap();
-        assert!(read(std::slice::from_ref(&folder), &other.join("x.md").to_string_lossy(), None, None).is_err());
+        assert!(
+            read(
+                std::slice::from_ref(&folder),
+                &other.join("x.md").to_string_lossy(),
+                None,
+                None
+            )
+            .is_err()
+        );
 
         index.forget(&folder).unwrap();
         assert_eq!(index.status(&folder).files, 0);
@@ -1435,4 +1611,3 @@ mod tests {
         assert_eq!(kind_of(Path::new("README")), None);
     }
 }
-

@@ -16,8 +16,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::approvals;
 use crate::agent::{AgentManager, ApprovalError, Decision, StartError};
+use crate::approvals;
 use crate::config::{
     CACHE_TYPES, Config, DEFAULT_SYSTEM_PROMPT, SharedConfig, UpdateError, constant_time_eq,
 };
@@ -296,7 +296,10 @@ pub fn router(state: AppState) -> Router {
         .route("/devices/pair-code", post(new_pair_code))
         .route("/devices/claim", post(claim_device))
         .route("/devices/link", get(device_link))
-        .route("/devices/{id}", get(get_device).patch(rename_device).delete(remove_device))
+        .route(
+            "/devices/{id}",
+            get(get_device).patch(rename_device).delete(remove_device),
+        )
         .route("/devices/{id}/ping", post(ping_device))
         .route("/devices/{id}/browse", get(browse_device))
         .route("/knowledge", get(list_knowledge).post(add_knowledge))
@@ -316,7 +319,10 @@ pub fn router(state: AppState) -> Router {
         .layer(tower_http::trace::TraceLayer::new_for_http())
         // Outermost: serves the web UI to browser navigations and static
         // assets (no token, same origin as the API), passing API calls through.
-        .layer(middleware::from_fn_with_state(state.clone(), crate::ui::ui_middleware))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::ui::ui_middleware,
+        ))
         .with_state(state)
 }
 
@@ -355,7 +361,10 @@ fn cors() -> tower_http::cors::CorsLayer {
 async fn auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
     // Open endpoints: discovery, pairing with a code, and the device link
     // (which checks the device's own key).
-    if matches!(req.uri().path(), "/hello" | "/devices/claim" | "/devices/link") {
+    if matches!(
+        req.uri().path(),
+        "/hello" | "/devices/claim" | "/devices/link"
+    ) {
         return next.run(req).await;
     }
     let expected_token = state.cfg.read(|l| l.config.token.clone());
@@ -572,8 +581,16 @@ async fn patch_settings(
     next.routing.quick_model = next.routing.quick_model.trim().to_string();
     next.routing.heavy_model = next.routing.heavy_model.trim().to_string();
     for (label, path, old) in [
-        ("quick model", &next.routing.quick_model, &current.routing.quick_model),
-        ("big model", &next.routing.heavy_model, &current.routing.heavy_model),
+        (
+            "quick model",
+            &next.routing.quick_model,
+            &current.routing.quick_model,
+        ),
+        (
+            "big model",
+            &next.routing.heavy_model,
+            &current.routing.heavy_model,
+        ),
     ] {
         if !path.is_empty() && path != old && !Path::new(path).is_file() {
             return Err(ApiError::BadRequest(format!(
@@ -663,7 +680,9 @@ async fn add_tool(
     JsonBody(tool): JsonBody<crate::tools::custom::CustomTool>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let tool = clean_tool(tool);
-    if s.cfg.read(|l| l.config.custom_tools.iter().any(|t| t.name == tool.name)) {
+    if s.cfg
+        .read(|l| l.config.custom_tools.iter().any(|t| t.name == tool.name))
+    {
         return Err(ApiError::Conflict(format!(
             "there is already a tool named '{}'",
             tool.name
@@ -751,10 +770,15 @@ async fn delete_tool(
     State(s): State<AppState>,
     UrlPath(name): UrlPath<String>,
 ) -> ApiResult<Json<Value>> {
-    if !s.cfg.read(|l| l.config.custom_tools.iter().any(|t| t.name == name)) {
+    if !s
+        .cfg
+        .read(|l| l.config.custom_tools.iter().any(|t| t.name == name))
+    {
         return Err(ApiError::NotFound("tool"));
     }
-    let updated = s.cfg.update(move |c| c.custom_tools.retain(|t| t.name != name))?;
+    let updated = s
+        .cfg
+        .update(move |c| c.custom_tools.retain(|t| t.name != name))?;
     Ok(Json(tools_view(&updated)))
 }
 
@@ -802,7 +826,10 @@ async fn list_mcp(State(s): State<AppState>) -> Json<Value> {
     Json(mcp_list_view(&s))
 }
 
-async fn get_mcp(State(s): State<AppState>, UrlPath(name): UrlPath<String>) -> ApiResult<Json<Value>> {
+async fn get_mcp(
+    State(s): State<AppState>,
+    UrlPath(name): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
     let c = s.cfg.get();
     let cfg = c
         .mcp_servers
@@ -818,7 +845,9 @@ async fn add_mcp(
     JsonBody(server): JsonBody<crate::mcp::McpServerConfig>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let server = server.cleaned();
-    if s.cfg.read(|l| l.config.mcp_servers.iter().any(|m| m.name == server.name)) {
+    if s.cfg
+        .read(|l| l.config.mcp_servers.iter().any(|m| m.name == server.name))
+    {
         return Err(ApiError::Conflict(format!(
             "there is already an MCP server named '{}'",
             server.name
@@ -864,18 +893,29 @@ async fn update_mcp(
     Ok(Json(mcp_view(&s, &saved)))
 }
 
-async fn delete_mcp(State(s): State<AppState>, UrlPath(name): UrlPath<String>) -> ApiResult<Json<Value>> {
-    if !s.cfg.read(|l| l.config.mcp_servers.iter().any(|m| m.name == name)) {
+async fn delete_mcp(
+    State(s): State<AppState>,
+    UrlPath(name): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
+    if !s
+        .cfg
+        .read(|l| l.config.mcp_servers.iter().any(|m| m.name == name))
+    {
         return Err(ApiError::NotFound("MCP server"));
     }
-    let updated = s.cfg.update(move |c| c.mcp_servers.retain(|m| m.name != name))?;
+    let updated = s
+        .cfg
+        .update(move |c| c.mcp_servers.retain(|m| m.name != name))?;
     sync_mcp(&s, &updated);
     Ok(Json(mcp_list_view(&s)))
 }
 
 /// Stops the server and starts it again; answers once it's connected (or
 /// failed).
-async fn restart_mcp(State(s): State<AppState>, UrlPath(name): UrlPath<String>) -> ApiResult<Json<Value>> {
+async fn restart_mcp(
+    State(s): State<AppState>,
+    UrlPath(name): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
     let c = s.cfg.get();
     let cfg = c
         .mcp_servers
@@ -899,9 +939,7 @@ async fn test_mcp(
     if server.name.is_empty() {
         server.name = "test".into();
     }
-    server
-        .validate()
-        .map_err(ApiError::BadRequest)?;
+    server.validate().map_err(ApiError::BadRequest)?;
     Ok(Json(match s.mcp.test(&server).await {
         Ok((tools, info)) => json!({ "ok": true, "tools": tools, "server_info": info }),
         Err(e) => json!({ "ok": false, "tools": [], "error": e }),
@@ -932,7 +970,13 @@ async fn import_mcp(
     for f in &found {
         f.validate().map_err(ApiError::BadRequest)?;
     }
-    let existing: Vec<String> = s.cfg.read(|l| l.config.mcp_servers.iter().map(|m| m.name.clone()).collect());
+    let existing: Vec<String> = s.cfg.read(|l| {
+        l.config
+            .mcp_servers
+            .iter()
+            .map(|m| m.name.clone())
+            .collect()
+    });
     let (mut added, mut skipped) = (Vec::new(), Vec::new());
     for f in &found {
         if existing.contains(&f.name) && !body.replace {
@@ -1371,7 +1415,10 @@ async fn hub_download(
     let tree = crate::hub::tree(&body.repo)
         .await
         .map_err(|e| ApiError::BadRequest(format!("{e:#}")))?;
-    let (files, projector) = (crate::hub::group_files(&tree), crate::hub::pick_projector(&tree));
+    let (files, projector) = (
+        crate::hub::group_files(&tree),
+        crate::hub::pick_projector(&tree),
+    );
     let model = files
         .into_iter()
         .find(|f| f.file == body.file)
@@ -1772,7 +1819,8 @@ async fn delete_model(
     };
     if !default.is_empty() && crate::libraries::same_path(Path::new(&default), &src) {
         return Err(ApiError::Conflict(
-            "this is the default model. Pick another default model first, then delete this one".into(),
+            "this is the default model. Pick another default model first, then delete this one"
+                .into(),
         ));
     }
     let moving = s.downloads.list().into_iter().any(|d| {
@@ -1884,7 +1932,9 @@ async fn delete_model(
         let d = dirs.clone();
         let n = name.clone();
         tokio::task::spawn_blocking(move || {
-            crate::setup::discover_models(&d).iter().any(|m| m.name == n)
+            crate::setup::discover_models(&d)
+                .iter()
+                .any(|m| m.name == n)
         })
         .await
         .unwrap_or(true)
@@ -2296,9 +2346,14 @@ struct UpdateProject {
 
 /// Checks the folders and files added to a project: each must exist on this
 /// computer, outside the project folder, listed once. Paths come back canonical.
-fn validate_extra_paths(project_path: &str, list: Vec<db::ExtraPath>) -> ApiResult<Vec<db::ExtraPath>> {
+fn validate_extra_paths(
+    project_path: &str,
+    list: Vec<db::ExtraPath>,
+) -> ApiResult<Vec<db::ExtraPath>> {
     if list.len() > 50 {
-        return Err(ApiError::BadRequest("add at most 50 folders and files".into()));
+        return Err(ApiError::BadRequest(
+            "add at most 50 folders and files".into(),
+        ));
     }
     let root = dunce::canonicalize(project_path).ok();
     let mut out: Vec<db::ExtraPath> = Vec::new();
@@ -2322,7 +2377,10 @@ fn validate_extra_paths(project_path: &str, list: Vec<db::ExtraPath>) -> ApiResu
         if out.iter().any(|o| o.path == path) {
             continue;
         }
-        out.push(db::ExtraPath { path, write: e.write });
+        out.push(db::ExtraPath {
+            path,
+            write: e.write,
+        });
     }
     Ok(out)
 }
@@ -2385,10 +2443,9 @@ fn validate_folder(path: &str) -> ApiResult<String> {
 }
 
 async fn list_projects(State(s): State<AppState>) -> ApiResult<Json<Value>> {
-    let (projects, running) = s
-        .db
-        .call(|c| Ok((db::list_projects(c)?, db::running_sessions(c)?)))
-        .await?;
+    let (projects, running) =
+        s.db.call(|c| Ok((db::list_projects(c)?, db::running_sessions(c)?)))
+            .await?;
     let devices = s.devices.list().await?;
     // How many chats are working in each project, so the lists can show it
     // without loading every project's chats.
@@ -2403,7 +2460,10 @@ async fn list_projects(State(s): State<AppState>) -> ApiResult<Json<Value>> {
         .map(|p| {
             let mut v = with_location(&s, p, &devices);
             if let Some(obj) = v.as_object_mut() {
-                obj.insert("running".into(), json!(busy.get(&p.id).copied().unwrap_or(0)));
+                obj.insert(
+                    "running".into(),
+                    json!(busy.get(&p.id).copied().unwrap_or(0)),
+                );
             }
             v
         })
@@ -2415,7 +2475,12 @@ async fn create_project(
     State(s): State<AppState>,
     JsonBody(body): JsonBody<CreateProject>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    if let Some(device_id) = body.device_id.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+    if let Some(device_id) = body
+        .device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
         return create_device_project(&s, device_id, body.name.as_deref(), body.path.as_deref())
             .await;
     }
@@ -2461,7 +2526,10 @@ async fn create_project(
         s.db.call(move |c| db::create_project(c, &name, &path))
             .await?;
     let devices = s.devices.list().await?;
-    Ok((StatusCode::CREATED, Json(json!({ "project": with_location(&s, &project, &devices) }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "project": with_location(&s, &project, &devices) })),
+    ))
 }
 
 async fn get_project(
@@ -2473,7 +2541,9 @@ async fn get_project(
             .await?
             .ok_or(ApiError::NotFound("project"))?;
     let devices = s.devices.list().await?;
-    Ok(Json(json!({ "project": with_location(&s, &project, &devices) })))
+    Ok(Json(
+        json!({ "project": with_location(&s, &project, &devices) }),
+    ))
 }
 
 /// A project's JSON plus `location`: which machine its folder is on (this
@@ -2494,7 +2564,9 @@ fn with_location(s: &AppInner, p: &db::Project, devices: &[crate::device::Device
                 "name": d.name,
                 "online": device_online(s, d),
             }),
-            None => json!({ "kind": "device", "device_id": id, "name": "removed device", "online": false }),
+            None => {
+                json!({ "kind": "device", "device_id": id, "name": "removed device", "online": false })
+            }
         },
     };
     if let Some(obj) = v.as_object_mut() {
@@ -2527,17 +2599,27 @@ async fn create_device_project(
         .await?
         .ok_or_else(|| ApiError::BadRequest(format!("unknown device: {device_id}")))?;
     let dc = crate::device::DeviceClient::for_device(&d, &s.links);
-    let folder = path.map(str::trim).map(|p| p.trim_matches('"')).unwrap_or_default();
-    let folder = if folder.is_empty() { d.root.clone() } else { folder.to_string() };
+    let folder = path
+        .map(str::trim)
+        .map(|p| p.trim_matches('"'))
+        .unwrap_or_default();
+    let folder = if folder.is_empty() {
+        d.root.clone()
+    } else {
+        folder.to_string()
+    };
     if folder.is_empty() {
         return Err(ApiError::BadRequest("choose a folder on the device".into()));
     }
     // The device checks the folder exists and sits inside what it shares.
     let dc = dc.in_folder(Some(&folder));
-    let info = dc.info().await.map_err(|e| {
-        ApiError::BadRequest(format!("{} is not reachable: {e:#}", d.name))
-    })?;
-    dc.list_entries(".").await.map_err(|e| ApiError::BadRequest(format!("{e:#}")))?;
+    let info = dc
+        .info()
+        .await
+        .map_err(|e| ApiError::BadRequest(format!("{} is not reachable: {e:#}", d.name)))?;
+    dc.list_entries(".")
+        .await
+        .map_err(|e| ApiError::BadRequest(format!("{e:#}")))?;
     let _ = info;
     let name = match name.map(str::trim) {
         Some(n) if !n.is_empty() => n.to_string(),
@@ -2551,16 +2633,18 @@ async fn create_device_project(
     };
     let dev = d.id.clone();
     let f = folder.clone();
-    let project = s
-        .db
-        .call(move |c| {
+    let project =
+        s.db.call(move |c| {
             let p = db::create_project(c, &name, &f)?;
             db::update_project(c, &p.id, None, None, None, None, Some(Some(dev.as_str())))
         })
         .await?
         .ok_or(ApiError::NotFound("project"))?;
     let devices = s.devices.list().await?;
-    Ok((StatusCode::CREATED, Json(json!({ "project": with_location(s, &project, &devices) }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "project": with_location(s, &project, &devices) })),
+    ))
 }
 
 /// Serves a file from a project's folder so the app can download it (for
@@ -2572,18 +2656,21 @@ async fn download_project_file(
     UrlPath(id): UrlPath<String>,
     Query(q): Query<DownloadQuery>,
 ) -> ApiResult<Response> {
-    let project = s
-        .db
-        .call(move |c| db::get_project(c, &id))
-        .await?
-        .ok_or(ApiError::NotFound("project"))?;
+    let project =
+        s.db.call(move |c| db::get_project(c, &id))
+            .await?
+            .ok_or(ApiError::NotFound("project"))?;
     let path = q.path.trim().trim_matches('"').to_string();
     if path.is_empty() || path == "." {
         return Err(ApiError::BadRequest("a file path is required".into()));
     }
     // Device projects: fetch the file from the device (confined there).
     if let Some(dev) = project.device_id.as_deref().filter(|d| !d.is_empty()) {
-        let d = s.devices.get(dev).await?.ok_or(ApiError::NotFound("device"))?;
+        let d = s
+            .devices
+            .get(dev)
+            .await?
+            .ok_or(ApiError::NotFound("device"))?;
         let folder = Some(project.path.as_str()).filter(|p| !p.trim().is_empty());
         let dc = crate::device::DeviceClient::for_device(&d, &s.links).in_folder(folder);
         let bytes = dc
@@ -2603,7 +2690,10 @@ async fn download_project_file(
                 .parse()
                 .unwrap_or_else(|_| "application/octet-stream".parse().unwrap()),
         );
-        headers.insert(header::CONTENT_LENGTH, bytes.len().to_string().parse().unwrap());
+        headers.insert(
+            header::CONTENT_LENGTH,
+            bytes.len().to_string().parse().unwrap(),
+        );
         let dispo = format!("attachment; filename=\"{}\"", name.replace('"', ""));
         headers.insert(header::CONTENT_DISPOSITION, dispo.parse().unwrap());
         headers.insert(header::CACHE_CONTROL, "private, max-age=0".parse().unwrap());
@@ -2623,13 +2713,19 @@ async fn download_project_file(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
     let mime = file_mime(&name);
-    let len = tokio::fs::metadata(&file).await.map(|m| m.len()).unwrap_or(0);
-    let bytes = tokio::fs::read(&file).await.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let len = tokio::fs::metadata(&file)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let bytes = tokio::fs::read(&file)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let body = Body::from(bytes);
     let mut headers = header::HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
-        mime.parse().unwrap_or_else(|_| "application/octet-stream".parse().unwrap()),
+        mime.parse()
+            .unwrap_or_else(|_| "application/octet-stream".parse().unwrap()),
     );
     if len > 0 {
         headers.insert(header::CONTENT_LENGTH, len.to_string().parse().unwrap());
@@ -2691,11 +2787,10 @@ async fn update_project(
         None => None,
         Some(list) => {
             let i = id.clone();
-            let current = s
-                .db
-                .call(move |c| db::get_project(c, &i))
-                .await?
-                .ok_or(ApiError::NotFound("project"))?;
+            let current =
+                s.db.call(move |c| db::get_project(c, &i))
+                    .await?
+                    .ok_or(ApiError::NotFound("project"))?;
             if current.is_chats() {
                 return Err(ApiError::BadRequest(
                     "plain chats have no folder; add folders to a project instead".into(),
@@ -2759,7 +2854,9 @@ async fn update_project(
         .await?
         .ok_or(ApiError::NotFound("project"))?;
     let devices = s.devices.list().await?;
-    Ok(Json(json!({ "project": with_location(&s, &project, &devices) })))
+    Ok(Json(
+        json!({ "project": with_location(&s, &project, &devices) }),
+    ))
 }
 
 /// Removes the project from Relay only. The folder on disk is never touched.
@@ -2874,7 +2971,11 @@ async fn create_session(
     }
     let auto = given.is_none() && kind.is_empty();
     let title = given.unwrap_or_else(|| {
-        if kind.is_empty() { "New chat".into() } else { "Task leader".into() }
+        if kind.is_empty() {
+            "New chat".into()
+        } else {
+            "Task leader".into()
+        }
     });
     let session =
         s.db.call(move |c| {
@@ -2894,9 +2995,8 @@ async fn list_delegations(
     State(s): State<AppState>,
     UrlPath(id): UrlPath<String>,
 ) -> ApiResult<Json<Value>> {
-    let out = s
-        .db
-        .call(move |c| {
+    let out =
+        s.db.call(move |c| {
             let Some(sess) = db::get_session(c, &id)? else {
                 return Ok(None);
             };
@@ -2904,7 +3004,12 @@ async fn list_delegations(
             let parent = crate::agent::leader::for_worker(c, &id)?;
             let active = list
                 .iter()
-                .filter(|d| matches!(d.status.as_str(), "queued" | "running" | "checking" | "verifying"))
+                .filter(|d| {
+                    matches!(
+                        d.status.as_str(),
+                        "queued" | "running" | "checking" | "verifying"
+                    )
+                })
                 .count();
             Ok(Some(json!({
                 "kind": sess.kind,
@@ -3104,7 +3209,8 @@ async fn answer_approval(
         // Saved before the answer goes through, so the agent's next calls
         // in this turn already see it.
         if let Some(draft) = body.rule.or(pending.suggested_rule) {
-            let draft = approvals::clean(&draft).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            let draft =
+                approvals::clean(&draft).map_err(|e| ApiError::BadRequest(e.to_string()))?;
             saved = Some(s.db.call(move |c| approvals::add_rule(c, &draft)).await?);
         }
     }
@@ -3151,11 +3257,16 @@ async fn add_rule(
 ) -> ApiResult<Json<approvals::Rule>> {
     let draft = approvals::clean(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     if let Some(pid) = draft.project_id.clone()
-        && s.db.call(move |c| db::get_project(c, &pid)).await?.is_none()
+        && s.db
+            .call(move |c| db::get_project(c, &pid))
+            .await?
+            .is_none()
     {
         return Err(ApiError::NotFound("project"));
     }
-    Ok(Json(s.db.call(move |c| approvals::add_rule(c, &draft)).await?))
+    Ok(Json(
+        s.db.call(move |c| approvals::add_rule(c, &draft)).await?,
+    ))
 }
 
 async fn delete_rule(
@@ -3281,7 +3392,10 @@ fn device_json(s: &AppInner, d: &crate::device::Device) -> Value {
 
 async fn list_devices(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     let devices = s.devices.list().await?;
-    let list = devices.iter().map(|d| device_json(&s, d)).collect::<Vec<_>>();
+    let list = devices
+        .iter()
+        .map(|d| device_json(&s, d))
+        .collect::<Vec<_>>();
     Ok(Json(json!({ "devices": list })))
 }
 
@@ -3290,8 +3404,11 @@ async fn new_pair_code(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     let n: u32 = rand::random_range(0..1_000_000);
     let code = format!("{n:06}");
     let expires = chrono::Utc::now() + chrono::Duration::minutes(PAIR_CODE_MINUTES);
-    *s.pair_code.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(PairCode { code: code.clone(), expires, misses: 0 });
+    *s.pair_code.lock().unwrap_or_else(|e| e.into_inner()) = Some(PairCode {
+        code: code.clone(),
+        expires,
+        misses: 0,
+    });
     let (bind,) = s.cfg.read(|l| (l.config.bind.clone(),));
     let url = setup::pairing_url(s.tailscale.as_ref(), crate::port_of(&bind));
     Ok(Json(json!({
@@ -3335,7 +3452,9 @@ async fn claim_device(
         };
         if chrono::Utc::now() > pc.expires {
             *slot = None;
-            return Err(ApiError::BadRequest("that code expired; get a new one on the brain".into()));
+            return Err(ApiError::BadRequest(
+                "that code expired; get a new one on the brain".into(),
+            ));
         }
         if !constant_time_eq(body.code.trim().as_bytes(), pc.code.as_bytes()) {
             pc.misses += 1;
@@ -3345,7 +3464,9 @@ async fn claim_device(
                     "too many wrong codes; get a new one on the brain".into(),
                 ));
             }
-            return Err(ApiError::BadRequest("that code is not right; check it and try again".into()));
+            return Err(ApiError::BadRequest(
+                "that code is not right; check it and try again".into(),
+            ));
         }
         // One code pairs one device.
         *slot = None;
@@ -3362,7 +3483,13 @@ async fn claim_device(
         .filter(|n| !n.is_empty())
         .map(str::to_string)
         .or_else(|| existing.as_ref().map(|d| d.name.clone()))
-        .unwrap_or_else(|| if hostname.is_empty() { "computer".into() } else { hostname.clone() });
+        .unwrap_or_else(|| {
+            if hostname.is_empty() {
+                "computer".into()
+            } else {
+                hostname.clone()
+            }
+        });
     let id = existing
         .as_ref()
         .map(|d| d.id.clone())
@@ -3410,7 +3537,10 @@ async fn device_link(
     let key = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
@@ -3440,15 +3570,27 @@ async fn device_link(
 
 /// Asks a connected device for its details and saves them.
 async fn refresh_device_info(s: &AppInner, id: &str) {
-    let Ok(Some(mut d)) = s.devices.get(id).await else { return };
+    let Ok(Some(mut d)) = s.devices.get(id).await else {
+        return;
+    };
     let dc = crate::device::DeviceClient::for_device(&d, &s.links);
     let Ok(info) = dc.info().await else { return };
     let get = |k: &str| info.get(k).and_then(Value::as_str).map(str::to_string);
-    if let Some(v) = get("os") { d.os = v; }
-    if let Some(v) = get("arch") { d.arch = v; }
-    if let Some(v) = get("root") { d.root = v; }
-    if let Some(v) = get("shell") { d.shell = v; }
-    if let Some(v) = get("hostname") { d.hostname = v; }
+    if let Some(v) = get("os") {
+        d.os = v;
+    }
+    if let Some(v) = get("arch") {
+        d.arch = v;
+    }
+    if let Some(v) = get("root") {
+        d.root = v;
+    }
+    if let Some(v) = get("shell") {
+        d.shell = v;
+    }
+    if let Some(v) = get("hostname") {
+        d.hostname = v;
+    }
     d.last_seen = crate::db::now();
     let _ = s.devices.upsert(&d).await;
 }
@@ -3477,7 +3619,11 @@ async fn rename_device(
     if name.is_empty() {
         return Err(ApiError::BadRequest("name must not be empty".into()));
     }
-    let mut d = s.devices.get(&id).await?.ok_or(ApiError::NotFound("device"))?;
+    let mut d = s
+        .devices
+        .get(&id)
+        .await?
+        .ok_or(ApiError::NotFound("device"))?;
     d.name = name.to_string();
     s.devices.upsert(&d).await?;
     Ok(Json(json!({ "device": device_json(&s, &d) })))
@@ -3496,9 +3642,17 @@ async fn browse_device(
     UrlPath(id): UrlPath<String>,
     Query(q): Query<BrowseQuery>,
 ) -> ApiResult<Json<Value>> {
-    let d = s.devices.get(&id).await?.ok_or(ApiError::NotFound("device"))?;
+    let d = s
+        .devices
+        .get(&id)
+        .await?
+        .ok_or(ApiError::NotFound("device"))?;
     let dc = crate::device::DeviceClient::for_device(&d, &s.links);
-    let path = if q.path.trim().is_empty() { d.root.clone() } else { q.path.trim().to_string() };
+    let path = if q.path.trim().is_empty() {
+        d.root.clone()
+    } else {
+        q.path.trim().to_string()
+    };
     let entries = dc
         .list_entries(if path.is_empty() { "." } else { &path })
         .await
@@ -3509,7 +3663,9 @@ async fn browse_device(
         .filter_map(|e| e.get("name").and_then(Value::as_str))
         .filter(|n| !n.starts_with('.'))
         .collect();
-    Ok(Json(json!({ "path": path, "root": d.root, "folders": folders })))
+    Ok(Json(
+        json!({ "path": path, "root": d.root, "folders": folders }),
+    ))
 }
 
 async fn add_device(
@@ -3564,8 +3720,16 @@ async fn add_device(
         .and_then(Value::as_str)
         .unwrap_or(&d.shell)
         .to_string();
-    d.hostname = info.get("hostname").and_then(Value::as_str).unwrap_or("").to_string();
-    d.arch = info.get("arch").and_then(Value::as_str).unwrap_or("").to_string();
+    d.hostname = info
+        .get("hostname")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    d.arch = info
+        .get("arch")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     s.devices.upsert(&d).await?;
     Ok((
         StatusCode::CREATED,
@@ -3577,7 +3741,11 @@ async fn get_device(
     State(s): State<AppState>,
     UrlPath(id): UrlPath<String>,
 ) -> ApiResult<Json<Value>> {
-    let d = s.devices.get(&id).await?.ok_or(ApiError::NotFound("device"))?;
+    let d = s
+        .devices
+        .get(&id)
+        .await?
+        .ok_or(ApiError::NotFound("device"))?;
     Ok(Json(json!({ "device": device_json(&s, &d) })))
 }
 
@@ -3586,7 +3754,11 @@ async fn ping_device(
     State(s): State<AppState>,
     UrlPath(id): UrlPath<String>,
 ) -> ApiResult<Json<Value>> {
-    let d = s.devices.get(&id).await?.ok_or(ApiError::NotFound("device"))?;
+    let d = s
+        .devices
+        .get(&id)
+        .await?
+        .ok_or(ApiError::NotFound("device"))?;
     let client = crate::device::DeviceClient::for_device(&d, &s.links);
     match client.info().await {
         Ok(info) => {
@@ -3652,7 +3824,11 @@ async fn reindex_knowledge(
     State(s): State<AppState>,
     UrlPath(id): UrlPath<String>,
 ) -> ApiResult<Json<Value>> {
-    let folder = s.knowledge.reindex(&id).await?.ok_or(ApiError::NotFound("folder"))?;
+    let folder = s
+        .knowledge
+        .reindex(&id)
+        .await?
+        .ok_or(ApiError::NotFound("folder"))?;
     Ok(Json(json!({ "folder": folder })))
 }
 
@@ -3669,7 +3845,9 @@ async fn search_knowledge(
     Query(q): Query<KnowledgeSearch>,
 ) -> ApiResult<Json<Value>> {
     let out = s.knowledge.search(&q.q, q.limit.unwrap_or(8)).await?;
-    Ok(Json(serde_json::to_value(out).map_err(anyhow::Error::from)?))
+    Ok(Json(
+        serde_json::to_value(out).map_err(anyhow::Error::from)?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -3699,32 +3877,39 @@ async fn browse_knowledge(
         .await;
     }
     let home = crate::config::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/"));
-    let path = if q.path.trim().is_empty() { home.clone() } else { std::path::PathBuf::from(q.path.trim()) };
+    let path = if q.path.trim().is_empty() {
+        home.clone()
+    } else {
+        std::path::PathBuf::from(q.path.trim())
+    };
     let listed = path.clone();
     let with_files = q.files;
-    let (folders, files) = tokio::task::spawn_blocking(move || -> std::io::Result<(Vec<String>, Vec<String>)> {
-        let mut folders = Vec::new();
-        let mut files = Vec::new();
-        for e in std::fs::read_dir(&listed)?.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || name.starts_with('$') {
-                continue;
+    let (folders, files) =
+        tokio::task::spawn_blocking(move || -> std::io::Result<(Vec<String>, Vec<String>)> {
+            let mut folders = Vec::new();
+            let mut files = Vec::new();
+            for e in std::fs::read_dir(&listed)?.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') || name.starts_with('$') {
+                    continue;
+                }
+                // Follows links, so a linked folder opens like any other.
+                let Ok(meta) = std::fs::metadata(e.path()) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    folders.push(name);
+                } else if with_files && meta.is_file() {
+                    files.push(name);
+                }
             }
-            // Follows links, so a linked folder opens like any other.
-            let Ok(meta) = std::fs::metadata(e.path()) else { continue };
-            if meta.is_dir() {
-                folders.push(name);
-            } else if with_files && meta.is_file() {
-                files.push(name);
-            }
-        }
-        folders.sort_by_key(|n| n.to_lowercase());
-        files.sort_by_key(|n| n.to_lowercase());
-        Ok((folders, files))
-    })
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .map_err(|e| ApiError::BadRequest(format!("{}: {e}", path.display())))?;
+            folders.sort_by_key(|n| n.to_lowercase());
+            files.sort_by_key(|n| n.to_lowercase());
+            Ok((folders, files))
+        })
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(|e| ApiError::BadRequest(format!("{}: {e}", path.display())))?;
     // On Windows the top is the drive; elsewhere, the file system root.
     let root = path
         .ancestors()

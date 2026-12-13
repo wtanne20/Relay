@@ -341,14 +341,16 @@ async fn mock_hf(files: &'static [(&'static str, &'static str, &'static [u8])]) 
         )
         .route(
             "/{owner}/{name}/resolve/main/{*path}",
-            get(move |Path((o, n, p)): Path<(String, String, String)>| async move {
-                let repo = format!("{o}/{n}");
-                files
-                    .iter()
-                    .find(|(r, f, _)| *r == repo && *f == p)
-                    .map(|(_, _, b)| b.to_vec())
-                    .ok_or(axum::http::StatusCode::NOT_FOUND)
-            }),
+            get(
+                move |Path((o, n, p)): Path<(String, String, String)>| async move {
+                    let repo = format!("{o}/{n}");
+                    files
+                        .iter()
+                        .find(|(r, f, _)| *r == repo && *f == p)
+                        .map(|(_, _, b)| b.to_vec())
+                        .ok_or(axum::http::StatusCode::NOT_FOUND)
+                },
+            ),
         );
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
@@ -359,12 +361,36 @@ async fn mock_hf(files: &'static [(&'static str, &'static str, &'static [u8])]) 
 #[tokio::test]
 async fn downloads_a_starter_model_and_sets_it_up() {
     let hf = mock_hf(&[
-        ("leejet/Z-Image-Turbo-GGUF", "z_image_turbo-Q4_K.gguf", b"diffusion"),
-        ("leejet/Z-Image-Turbo-GGUF", "z_image_turbo-Q8_0.gguf", b"bigger diffusion"),
-        ("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", b"encoder"),
-        ("Comfy-Org/z_image_turbo", "split_files/vae/ae.safetensors", b"vae"),
-        ("someone/sdxl-thing", "sd_xl_base_1.0.safetensors", b"checkpoint"),
-        ("someone/sdxl-thing", "text_encoder/model-00001-of-00002.safetensors", b"shard"),
+        (
+            "leejet/Z-Image-Turbo-GGUF",
+            "z_image_turbo-Q4_K.gguf",
+            b"diffusion",
+        ),
+        (
+            "leejet/Z-Image-Turbo-GGUF",
+            "z_image_turbo-Q8_0.gguf",
+            b"bigger diffusion",
+        ),
+        (
+            "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+            "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+            b"encoder",
+        ),
+        (
+            "Comfy-Org/z_image_turbo",
+            "split_files/vae/ae.safetensors",
+            b"vae",
+        ),
+        (
+            "someone/sdxl-thing",
+            "sd_xl_base_1.0.safetensors",
+            b"checkpoint",
+        ),
+        (
+            "someone/sdxl-thing",
+            "text_encoder/model-00001-of-00002.safetensors",
+            b"shard",
+        ),
     ])
     .await;
     // SAFETY: only this test talks to Hugging Face.
@@ -383,7 +409,9 @@ async fn downloads_a_starter_model_and_sets_it_up() {
     assert_eq!(z["set_up"], false, "{z}");
     assert!(z["missing_bytes"].as_u64().unwrap() > 1_000_000_000, "{z}");
 
-    let (s, v) = h.post("/images/downloads/z-image-turbo", json!({"big": false})).await;
+    let (s, v) = h
+        .post("/images/downloads/z-image-turbo", json!({"big": false}))
+        .await;
     assert_eq!(s, 202, "{v}");
     assert_eq!(v["downloads"].as_array().unwrap().len(), 3, "{v}");
 
@@ -400,12 +428,21 @@ async fn downloads_a_starter_model_and_sets_it_up() {
         std::fs::read(own.join("diffusion_models/z_image_turbo-Q4_K.gguf")).unwrap(),
         b"diffusion"
     );
-    assert_eq!(std::fs::read(own.join("vae/ae.safetensors")).unwrap(), b"vae");
+    assert_eq!(
+        std::fs::read(own.join("vae/ae.safetensors")).unwrap(),
+        b"vae"
+    );
     let m = &models["models"][0];
     assert_eq!(m["name"], "Z-Image Turbo", "{models}");
     assert_eq!(m["recipe"], "z-image-turbo");
-    assert_eq!(m["files"]["diffusion_model"], "diffusion_models/z_image_turbo-Q4_K.gguf");
-    assert_eq!(m["files"]["llm"], "text_encoders/Qwen3-4B-Instruct-2507-Q4_K_M.gguf");
+    assert_eq!(
+        m["files"]["diffusion_model"],
+        "diffusion_models/z_image_turbo-Q4_K.gguf"
+    );
+    assert_eq!(
+        m["files"]["llm"],
+        "text_encoders/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+    );
     assert_eq!(m["files"]["vae"], "vae/ae.safetensors");
 
     let v = h.get("/images/downloads").await;
@@ -456,14 +493,28 @@ async fn downloads_a_starter_model_and_sets_it_up() {
         .await;
     assert_eq!(s, 201, "{other}");
     let (s, v) = h
-        .req(reqwest::Method::DELETE, &format!("/image-models/{mid}?files=1"), None)
+        .req(
+            reqwest::Method::DELETE,
+            &format!("/image-models/{mid}?files=1"),
+            None,
+        )
         .await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(v["deleted_files"], json!(["diffusion_models/z_image_turbo-Q4_K.gguf"]), "{v}");
+    assert_eq!(
+        v["deleted_files"],
+        json!(["diffusion_models/z_image_turbo-Q4_K.gguf"]),
+        "{v}"
+    );
     assert_eq!(v["freed_bytes"], 9, "{v}");
-    assert!(!own.join("diffusion_models/z_image_turbo-Q4_K.gguf").exists());
+    assert!(
+        !own.join("diffusion_models/z_image_turbo-Q4_K.gguf")
+            .exists()
+    );
     assert!(own.join("vae/ae.safetensors").is_file(), "still used");
-    assert!(own.join("text_encoders/Qwen3-4B-Instruct-2507-Q4_K_M.gguf").is_file());
+    assert!(
+        own.join("text_encoders/Qwen3-4B-Instruct-2507-Q4_K_M.gguf")
+            .is_file()
+    );
     let models = h.get("/image-models").await;
     assert_eq!(models["models"].as_array().unwrap().len(), 1, "{models}");
 
@@ -478,7 +529,11 @@ async fn downloads_a_starter_model_and_sets_it_up() {
     assert_eq!(s, 200, "{v}");
     assert!(own.join("vae/ae.safetensors").is_file());
     let (s, _) = h
-        .req(reqwest::Method::DELETE, &format!("/image-models/{mid}"), None)
+        .req(
+            reqwest::Method::DELETE,
+            &format!("/image-models/{mid}"),
+            None,
+        )
         .await;
     assert_eq!(s, 404);
 }

@@ -152,7 +152,11 @@ impl ImageGen {
 
     /// Whether a picture is being made (or waiting its turn) now.
     pub fn busy(&self) -> bool {
-        !self.live.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        !self
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     /// Deletes model files (ids as the catalog lists them, relative to an

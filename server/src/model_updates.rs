@@ -491,9 +491,7 @@ fn updating(s: &AppState, u: &Update) -> bool {
 }
 
 fn view(s: &AppState) -> Value {
-    let (checked_at, errors) = s
-        .model_updates
-        .read(|v| (v.checked_at, v.errors.clone()));
+    let (checked_at, errors) = s.model_updates.read(|v| (v.checked_at, v.errors.clone()));
     let updates: Vec<Value> = s
         .model_updates
         .updates()
@@ -520,7 +518,10 @@ struct ListQuery {
 }
 
 async fn list(State(s): State<AppState>, Query(q): Query<ListQuery>) -> ApiResult<Json<Value>> {
-    if q.refresh.as_deref().is_some_and(|r| r == "1" || r == "true") {
+    if q.refresh
+        .as_deref()
+        .is_some_and(|r| r == "1" || r == "true")
+    {
         s.model_updates.check().await?;
     }
     Ok(Json(view(&s)))
@@ -541,7 +542,10 @@ fn find(s: &AppState, path: &str) -> ApiResult<Update> {
 }
 
 /// Doesn't offer this version again (a newer one is offered).
-async fn skip(State(s): State<AppState>, JsonBody(b): JsonBody<UpdateBody>) -> ApiResult<Json<Value>> {
+async fn skip(
+    State(s): State<AppState>,
+    JsonBody(b): JsonBody<UpdateBody>,
+) -> ApiResult<Json<Value>> {
     let u = find(&s, &b.path)?;
     s.model_updates.settle(&u);
     Ok(Json(view(&s)))
@@ -567,7 +571,10 @@ async fn apply(
             .find(|e| e.get("path").and_then(Value::as_str) == Some(f.remote.as_str()))
             .and_then(remote_version)
             .ok_or_else(|| {
-                ApiError::BadRequest(format!("{} is no longer in {} on Hugging Face", f.remote, u.repo))
+                ApiError::BadRequest(format!(
+                    "{} is no longer in {} on Hugging Face",
+                    f.remote, u.repo
+                ))
             })?;
         f.oid = v.oid;
         f.size_bytes = v.size;
@@ -717,7 +724,10 @@ mod tests {
         assert_eq!(remote(&found[0]), ["Qwen3-Q4_K_M.gguf", "mmproj-F16.gguf"]);
         assert_eq!(
             remote(&found[1]),
-            ["Q8_0/Qwen3-Q8_0-00001-of-00002.gguf", "Q8_0/Qwen3-Q8_0-00002-of-00002.gguf"]
+            [
+                "Q8_0/Qwen3-Q8_0-00001-of-00002.gguf",
+                "Q8_0/Qwen3-Q8_0-00002-of-00002.gguf"
+            ]
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -739,7 +749,10 @@ mod tests {
             },
         );
         let found = image_files(&own, &origins);
-        let ids: Vec<_> = found.iter().map(|l| (l.path.as_str(), l.repo.as_str())).collect();
+        let ids: Vec<_> = found
+            .iter()
+            .map(|l| (l.path.as_str(), l.repo.as_str()))
+            .collect();
         assert_eq!(
             ids,
             [
