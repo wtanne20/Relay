@@ -70,7 +70,8 @@ fn valid_ident(s: &str) -> bool {
 
 /// Names the model already knows: a custom tool can't take one of these.
 pub fn reserved(name: &str) -> bool {
-    super::catalog().iter().any(|(n, _)| *n == name) || crate::knowledge::TOOL_NAMES.contains(&name)
+    super::catalog().iter().any(|(n, _)| *n == name)
+        || crate::knowledge::TOOL_NAMES.contains(&name)
 }
 
 impl CustomTool {
@@ -86,22 +87,16 @@ impl CustomTool {
             return Err(format!("'{name}' is a built-in tool; pick another name"));
         }
         if self.description.trim().is_empty() {
-            return Err(format!(
-                "tool '{name}' needs a description, so the model knows when to use it"
-            ));
+            return Err(format!("tool '{name}' needs a description, so the model knows when to use it"));
         }
         if self.description.len() > MAX_DESCRIPTION {
-            return Err(format!(
-                "tool '{name}': the description is too long (at most {MAX_DESCRIPTION} characters)"
-            ));
+            return Err(format!("tool '{name}': the description is too long (at most {MAX_DESCRIPTION} characters)"));
         }
         if self.command.trim().is_empty() {
             return Err(format!("tool '{name}' needs a command to run"));
         }
         if self.command.len() > MAX_COMMAND {
-            return Err(format!(
-                "tool '{name}': the command is too long (at most {MAX_COMMAND} characters)"
-            ));
+            return Err(format!("tool '{name}': the command is too long (at most {MAX_COMMAND} characters)"));
         }
         if self.timeout_seconds > super::MAX_COMMAND_TIMEOUT {
             return Err(format!(
@@ -110,9 +105,7 @@ impl CustomTool {
             ));
         }
         if self.parameters.len() > MAX_PARAMS {
-            return Err(format!(
-                "tool '{name}' has too many parameters (at most {MAX_PARAMS})"
-            ));
+            return Err(format!("tool '{name}' has too many parameters (at most {MAX_PARAMS})"));
         }
         for (i, p) in self.parameters.iter().enumerate() {
             if !valid_ident(&p.name) {
@@ -122,10 +115,7 @@ impl CustomTool {
                 ));
             }
             if self.parameters[..i].iter().any(|q| q.name == p.name) {
-                return Err(format!(
-                    "tool '{name}' has two parameters named '{}'",
-                    p.name
-                ));
+                return Err(format!("tool '{name}' has two parameters named '{}'", p.name));
             }
             if !self.command.contains(&format!("{{{}}}", p.name)) {
                 return Err(format!(
@@ -232,9 +222,7 @@ pub fn quote(value: &str, shell: &str) -> Result<String, String> {
             .chars()
             .any(|c| matches!(c, '"' | '%' | '!' | '\r' | '\n' | '^'))
         {
-            return Err(
-                "values can't contain \" % ! ^ or line breaks when the shell is cmd".into(),
-            );
+            return Err("values can't contain \" % ! ^ or line breaks when the shell is cmd".into());
         }
         Ok(format!("\"{value}\""))
     } else {
@@ -281,43 +269,29 @@ mod tests {
         let mut t = tool();
         t.description = " ".into();
         assert!(t.validate().is_err());
-        assert!(
-            validate_all(&[tool(), tool()])
-                .unwrap_err()
-                .contains("already")
-        );
+        assert!(validate_all(&[tool(), tool()]).unwrap_err().contains("already"));
     }
 
     #[test]
     fn quotes_values_for_each_shell() {
         let t = tool();
         assert_eq!(
-            t.expand(r#"{"count": 5, "text": "it's; rm -rf /"}"#, "sh")
-                .unwrap(),
+            t.expand(r#"{"count": 5, "text": "it's; rm -rf /"}"#, "sh").unwrap(),
             r"git log -n '5' --grep 'it'\''s; rm -rf /'"
         );
         assert_eq!(
-            t.expand(r#"{"count": "3", "text": "a'b $(x)"}"#, "powershell.exe")
-                .unwrap(),
+            t.expand(r#"{"count": "3", "text": "a'b $(x)"}"#, "powershell.exe").unwrap(),
             "git log -n '3' --grep 'a''b $(x)'"
         );
         assert_eq!(
-            t.expand(r#"{"count": "1", "text": "a’b"}"#, "pwsh")
-                .unwrap(),
+            t.expand(r#"{"count": "1", "text": "a’b"}"#, "pwsh").unwrap(),
             "git log -n '1' --grep 'a\u{2019}\u{2019}b'"
         );
-        assert_eq!(
-            t.expand(r#"{"count": "2"}"#, "sh").unwrap(),
-            "git log -n '2' --grep "
-        );
+        assert_eq!(t.expand(r#"{"count": "2"}"#, "sh").unwrap(), "git log -n '2' --grep ");
         assert!(t.expand("{}", "sh").unwrap_err().contains("count"));
-        assert!(
-            t.expand(r#"{"count": "1", "text": "100%"}"#, "cmd.exe")
-                .is_err()
-        );
+        assert!(t.expand(r#"{"count": "1", "text": "100%"}"#, "cmd.exe").is_err());
         assert_eq!(
-            t.expand(r#"{"count": "1", "text": "a b"}"#, "cmd.exe")
-                .unwrap(),
+            t.expand(r#"{"count": "1", "text": "a b"}"#, "cmd.exe").unwrap(),
             "git log -n \"1\" --grep \"a b\""
         );
     }
@@ -326,10 +300,7 @@ mod tests {
     fn definition_lists_parameters() {
         let d = tool().definition();
         assert_eq!(d.pointer("/function/name").unwrap(), "git_log");
-        assert_eq!(
-            d.pointer("/function/parameters/required/0").unwrap(),
-            "count"
-        );
+        assert_eq!(d.pointer("/function/parameters/required/0").unwrap(), "count");
         assert!(d.pointer("/function/parameters/properties/text").is_some());
     }
 }

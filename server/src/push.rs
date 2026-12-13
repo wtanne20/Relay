@@ -61,21 +61,8 @@ impl Pusher {
 
     /// A tool call waiting for approval. The notification gets Allow and
     /// Deny buttons; it carries the call's id (to answer it), not the call.
-    pub fn notify_approval(
-        &self,
-        project: &Project,
-        session_id: &str,
-        session_title: &str,
-        tool_call_id: &str,
-    ) {
-        self.send_note(
-            project,
-            session_id,
-            session_title,
-            "approval",
-            Some(tool_call_id.to_string()),
-            None,
-        );
+    pub fn notify_approval(&self, project: &Project, session_id: &str, session_title: &str, tool_call_id: &str) {
+        self.send_note(project, session_id, session_title, "approval", Some(tool_call_id.to_string()), None);
     }
 
     /// A notification the agent wrote with its notify tool: an update
@@ -102,9 +89,7 @@ impl Pusher {
         );
         tokio::spawn(async move {
             let saved = db
-                .call(move |c| {
-                    crate::tasks::add_notice_with(c, &st, &pid, &pname, &sid, &t, Some(&msg), &ex)
-                })
+                .call(move |c| crate::tasks::add_notice_with(c, &st, &pid, &pname, &sid, &t, Some(&msg), &ex))
                 .await;
             if let Err(e) = saved {
                 tracing::warn!("could not save notice: {e:#}");
@@ -276,11 +261,7 @@ pub fn whole_answer(text: &str) -> Option<String> {
     }
     let flat: String = text
         .lines()
-        .map(|l| {
-            l.trim()
-                .trim_start_matches(['#', '>', '-', '*', '+', ' '])
-                .trim()
-        })
+        .map(|l| l.trim().trim_start_matches(['#', '>', '-', '*', '+', ' ']).trim())
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
@@ -308,28 +289,17 @@ pub fn short_summary(text: &str) -> Option<String> {
             in_code = !in_code;
             continue;
         }
-        if in_code || t.is_empty() || t.starts_with('|') || t.chars().all(|c| "-=*_#>".contains(c))
-        {
+        if in_code || t.is_empty() || t.starts_with('|') || t.chars().all(|c| "-=*_#>".contains(c)) {
             continue;
         }
         // Headings, bullets, numbering and quotes.
         let t = t.trim_start_matches(['#', '>', '-', '*', '+', ' ']);
         let t = match t.split_once(". ") {
-            Some((n, rest))
-                if !n.is_empty() && n.len() <= 3 && n.chars().all(|c| c.is_ascii_digit()) =>
-            {
-                rest
-            }
+            Some((n, rest)) if !n.is_empty() && n.len() <= 3 && n.chars().all(|c| c.is_ascii_digit()) => rest,
             _ => t,
         };
-        let t: String = t
-            .chars()
-            .filter(|c| !matches!(c, '*' | '`' | '_'))
-            .collect();
-        let t = t
-            .trim()
-            .trim_matches(|c: char| matches!(c, '"' | '“' | '”'))
-            .trim();
+        let t: String = t.chars().filter(|c| !matches!(c, '*' | '`' | '_')).collect();
+        let t = t.trim().trim_matches(|c: char| matches!(c, '"' | '“' | '”')).trim();
         if !t.is_empty() {
             lines.push(t.to_string());
         }
@@ -341,11 +311,7 @@ pub fn short_summary(text: &str) -> Option<String> {
         .iter()
         .map(|l| {
             // A line without its own ending reads as part of a list.
-            if l.ends_with(['.', '!', '?', ':', ';']) {
-                l.clone()
-            } else {
-                format!("{l}.")
-            }
+            if l.ends_with(['.', '!', '?', ':', ';']) { l.clone() } else { format!("{l}.") }
         })
         .collect::<Vec<_>>()
         .join(" ");
@@ -369,10 +335,7 @@ pub fn short_summary(text: &str) -> Option<String> {
         Some(i) if i > SUMMARY_CHARS / 2 => &cut[..i],
         _ => cut.as_str(),
     };
-    Some(format!(
-        "{}…",
-        cut.trim_end_matches([',', ';', ':', ' ', '.'])
-    ))
+    Some(format!("{}…", cut.trim_end_matches([',', ';', ':', ' ', '.'])))
 }
 
 impl Notification {
@@ -482,63 +445,37 @@ mod tests {
 
     #[test]
     fn titles() {
-        assert_eq!(
-            notice_title("Morning summary", "done"),
-            "Done · Morning summary"
-        );
+        assert_eq!(notice_title("Morning summary", "done"), "Done · Morning summary");
         assert_eq!(notice_title("Backup", "error"), "Failed · Backup");
         assert_eq!(notice_title("  ", "stopped"), "Stopped · A chat");
     }
 
     #[test]
     fn short_plain_answers_go_in_whole() {
-        assert_eq!(
-            whole_answer("Yes. Port 8766 is free."),
-            Some("Yes. Port 8766 is free.".into())
-        );
-        assert_eq!(
-            whole_answer("**Paris** is the capital."),
-            Some("Paris is the capital.".into())
-        );
+        assert_eq!(whole_answer("Yes. Port 8766 is free."), Some("Yes. Port 8766 is free.".into()));
+        assert_eq!(whole_answer("**Paris** is the capital."), Some("Paris is the capital.".into()));
         assert_eq!(whole_answer("Run this:\n```\nls\n```"), None);
         assert_eq!(whole_answer(&"word ".repeat(80)), None);
         assert_eq!(whole_answer("a\nb\nc\nd\ne"), None);
-        assert_eq!(
-            whole_answer("<think>hmm</think>Done."),
-            Some("Done.".into())
-        );
+        assert_eq!(whole_answer("<think>hmm</think>Done."), Some("Done.".into()));
     }
 
     #[test]
     fn summaries_fit_a_notification() {
+        assert_eq!(short_summary("All 42 tests pass."), Some("All 42 tests pass.".into()));
         assert_eq!(
-            short_summary("All 42 tests pass."),
-            Some("All 42 tests pass.".into())
-        );
-        assert_eq!(
-            short_summary(
-                "## Morning summary\n\n- **3** new emails, none urgent\n- Rain after 4 PM"
-            ),
+            short_summary("## Morning summary\n\n- **3** new emails, none urgent\n- Rain after 4 PM"),
             Some("Morning summary. 3 new emails, none urgent. Rain after 4 PM.".into())
         );
         assert_eq!(short_summary("```\nls -la\n```\n"), None);
-        assert_eq!(
-            short_summary("\"Backed up 12 files.\""),
-            Some("Backed up 12 files.".into())
-        );
-        assert_eq!(
-            short_summary("<think>hmm</think>Done: backed up 12 files."),
-            Some("Done: backed up 12 files.".into())
-        );
+        assert_eq!(short_summary("\"Backed up 12 files.\""), Some("Backed up 12 files.".into()));
+        assert_eq!(short_summary("<think>hmm</think>Done: backed up 12 files."), Some("Done: backed up 12 files.".into()));
         let long = "I checked every folder in the project and found that the build fails because the lockfile is out of date. I updated it and reran the build, which now passes.";
         let s = short_summary(long).expect("summary");
         assert!(s.chars().count() <= SUMMARY_CHARS, "{s}");
         assert!(s.ends_with('…') || s.ends_with('.'), "{s}");
         let words = "word ".repeat(60);
         let s = short_summary(&words).expect("summary");
-        assert!(
-            s.chars().count() <= SUMMARY_CHARS && s.ends_with("word…"),
-            "{s}"
-        );
+        assert!(s.chars().count() <= SUMMARY_CHARS && s.ends_with("word…"), "{s}");
     }
 }

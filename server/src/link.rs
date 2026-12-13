@@ -127,10 +127,7 @@ impl Link {
             .remove(&res.id);
         if let Some(w) = waiter {
             let body = B64.decode(res.b.as_bytes()).unwrap_or_default();
-            let _ = w.send(LinkResponse {
-                status: res.s,
-                body,
-            });
+            let _ = w.send(LinkResponse { status: res.s, body });
         }
     }
 }
@@ -231,10 +228,7 @@ impl LinkHub {
         // Only remove the entry if a newer connection hasn't replaced it.
         {
             let mut links = self.links.lock().unwrap_or_else(|e| e.into_inner());
-            if links
-                .get(&device_id)
-                .is_some_and(|l| l.generation == generation)
-            {
+            if links.get(&device_id).is_some_and(|l| l.generation == generation) {
                 links.remove(&device_id);
             }
         }
@@ -279,11 +273,7 @@ pub struct DeviceConfig {
 }
 
 fn default_shell() -> String {
-    if cfg!(windows) {
-        "cmd".into()
-    } else {
-        "sh".into()
-    }
+    if cfg!(windows) { "cmd".into() } else { "sh".into() }
 }
 
 impl DeviceConfig {
@@ -323,9 +313,7 @@ pub enum LinkState {
     Connecting,
     Connected,
     /// The brain is unreachable; retrying.
-    Offline {
-        message: String,
-    },
+    Offline { message: String },
     /// The brain no longer knows this device (it was removed).
     Revoked,
 }
@@ -402,13 +390,8 @@ pub async fn run_device_link(
                 continue;
             }
             Ok(Err(e)) => {
-                on_state(LinkState::Offline {
-                    message: format!("{e}"),
-                });
-                tracing::info!(
-                    "brain not reachable ({e}); retrying in {}s",
-                    backoff.as_secs()
-                );
+                on_state(LinkState::Offline { message: format!("{e}") });
+                tracing::info!("brain not reachable ({e}); retrying in {}s", backoff.as_secs());
                 tokio::select! {
                     _ = shutdown.cancelled() => return Ok(()),
                     _ = tokio::time::sleep(backoff) => {}
@@ -417,9 +400,7 @@ pub async fn run_device_link(
                 continue;
             }
             Err(_) => {
-                on_state(LinkState::Offline {
-                    message: "timed out connecting".into(),
-                });
+                on_state(LinkState::Offline { message: "timed out connecting".into() });
                 tokio::select! {
                     _ = shutdown.cancelled() => return Ok(()),
                     _ = tokio::time::sleep(backoff) => {}
@@ -508,11 +489,7 @@ async fn answer(router: axum::Router, token: &str, f: ReqFrame) -> ResFrame {
     };
     let mut builder = axum::http::Request::builder()
         .method(f.m.as_str())
-        .uri(if f.p.starts_with('/') {
-            f.p.clone()
-        } else {
-            format!("/{}", f.p)
-        })
+        .uri(if f.p.starts_with('/') { f.p.clone() } else { format!("/{}", f.p) })
         .header("authorization", format!("Bearer {token}"))
         .header("content-type", "application/json");
     if let Some(folder) = &f.f {
@@ -528,12 +505,7 @@ async fn answer(router: axum::Router, token: &str, f: ReqFrame) -> ResFrame {
     };
     let status = res.status().as_u16();
     match axum::body::to_bytes(res.into_body(), 64 * 1024 * 1024).await {
-        Ok(bytes) => ResFrame {
-            t: "res".into(),
-            id: f.id,
-            s: status,
-            b: B64.encode(bytes),
-        },
+        Ok(bytes) => ResFrame { t: "res".into(), id: f.id, s: status, b: B64.encode(bytes) },
         Err(e) => fail(500, format!("reading response: {e}")),
     }
 }
@@ -582,10 +554,7 @@ pub fn normalize_brain_url(input: &str) -> String {
     } else {
         format!("http://{s}")
     };
-    let after = with_scheme
-        .split_once("//")
-        .map(|(_, r)| r)
-        .unwrap_or(&with_scheme);
+    let after = with_scheme.split_once("//").map(|(_, r)| r).unwrap_or(&with_scheme);
     let host = after.split('/').next().unwrap_or(after);
     // A bare IPv6 address has colons but no port; only treat `]:` or a
     // single colon as "has a port".
@@ -594,11 +563,7 @@ pub fn normalize_brain_url(input: &str) -> String {
     } else {
         host.matches(':').count() == 1
     };
-    if has_port {
-        with_scheme
-    } else {
-        format!("{with_scheme}:8765")
-    }
+    if has_port { with_scheme } else { format!("{with_scheme}:8765") }
 }
 
 /// Pairs this machine with a brain using the 6-digit code the brain shows.
@@ -662,12 +627,8 @@ pub async fn pair_and_save(
             .map(|p| p.root.clone())
             .unwrap_or_else(home_dir),
     };
-    let root = dunce::canonicalize(&root).map_err(|e| {
-        anyhow!(
-            "the folder to share ({}) is not usable: {e}",
-            root.display()
-        )
-    })?;
+    let root = dunce::canonicalize(&root)
+        .map_err(|e| anyhow!("the folder to share ({}) is not usable: {e}", root.display()))?;
     let name = name
         .map(str::trim)
         .filter(|n| !n.is_empty())
@@ -748,11 +709,7 @@ pub async fn discover_brains() -> Vec<FoundBrain> {
                     .unwrap_or(&label)
                     .to_string(),
                 url,
-                version: v
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .into(),
+                version: v.get("version").and_then(Value::as_str).unwrap_or("").into(),
                 os: v.get("os").and_then(Value::as_str).unwrap_or("").into(),
             })
         }
@@ -803,10 +760,7 @@ mod tests {
     fn normalizes_brain_addresses() {
         assert_eq!(normalize_brain_url("100.1.2.3"), "http://100.1.2.3:8765");
         assert_eq!(normalize_brain_url("my-pc:9000/"), "http://my-pc:9000");
-        assert_eq!(
-            normalize_brain_url("https://pc.ts.net"),
-            "https://pc.ts.net:8765"
-        );
+        assert_eq!(normalize_brain_url("https://pc.ts.net"), "https://pc.ts.net:8765");
         assert_eq!(normalize_brain_url(" http://pc:8765 "), "http://pc:8765");
     }
 
@@ -825,10 +779,7 @@ mod tests {
             "b": {"HostName": "old-phone", "Online": false, "TailscaleIPs": ["100.3.3.3"]}
           }
         }"#;
-        assert_eq!(
-            tailscale_peers(json),
-            vec![("desktop".to_string(), "100.2.2.2".to_string())]
-        );
+        assert_eq!(tailscale_peers(json), vec![("desktop".to_string(), "100.2.2.2".to_string())]);
     }
 
     #[test]

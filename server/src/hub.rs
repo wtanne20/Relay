@@ -244,10 +244,7 @@ pub async fn tree(repo: &str) -> Result<Vec<Value>> {
         bail!("not a Hugging Face repository name: {repo}");
     }
     let resp = client()?
-        .get(format!(
-            "{}/api/models/{repo}/tree/main?recursive=true",
-            hf()
-        ))
+        .get(format!("{}/api/models/{repo}/tree/main?recursive=true", hf()))
         .send()
         .await
         .context("could not reach Hugging Face")?;

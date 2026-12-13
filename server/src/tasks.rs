@@ -116,16 +116,9 @@ pub fn ensure_schema(c: &Connection) -> Result<()> {
         c.execute_batch("ALTER TABLE notices ADD COLUMN summary TEXT")?;
     }
     // The agent's own notifications (the notify tool).
-    for (col, ty) in [
-        ("progress", "INTEGER"),
-        ("replies", "TEXT"),
-        ("question_id", "TEXT"),
-        ("answer", "TEXT"),
-    ] {
+    for (col, ty) in [("progress", "INTEGER"), ("replies", "TEXT"), ("question_id", "TEXT"), ("answer", "TEXT")] {
         let has = c
-            .prepare(&format!(
-                "SELECT 1 FROM pragma_table_info('notices') WHERE name = '{col}'"
-            ))?
+            .prepare(&format!("SELECT 1 FROM pragma_table_info('notices') WHERE name = '{col}'"))?
             .exists([])?;
         if !has {
             c.execute_batch(&format!("ALTER TABLE notices ADD COLUMN {col} {ty}"))?;
@@ -541,16 +534,7 @@ pub fn add_notice(
     title: &str,
     summary: Option<&str>,
 ) -> Result<()> {
-    add_notice_with(
-        c,
-        status,
-        project_id,
-        project_name,
-        session_id,
-        title,
-        summary,
-        &NoticeExtra::default(),
-    )
+    add_notice_with(c, status, project_id, project_name, session_id, title, summary, &NoticeExtra::default())
 }
 
 /// [`add_notice`] with an update's progress or a question's replies.
@@ -623,9 +607,7 @@ fn notice_row(r: &Row) -> rusqlite::Result<Notice> {
 /// Notices newer than `after`, oldest first, and the newest id.
 pub fn notices_after(c: &Connection, after: i64, limit: usize) -> Result<(Vec<Notice>, i64)> {
     let last: i64 = c.query_row("SELECT COALESCE(MAX(id), 0) FROM notices", [], |r| r.get(0))?;
-    let mut st = c.prepare(&format!(
-        "{NOTICE_SELECT} WHERE id > ?1 ORDER BY id LIMIT ?2"
-    ))?;
+    let mut st = c.prepare(&format!("{NOTICE_SELECT} WHERE id > ?1 ORDER BY id LIMIT ?2"))?;
     let rows = st
         .query_map(params![after, limit as i64], notice_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -634,23 +616,25 @@ pub fn notices_after(c: &Connection, after: i64, limit: usize) -> Result<(Vec<No
 
 /// The newest notice about one chat.
 pub fn latest_notice(c: &Connection, session_id: &str) -> Result<Option<Notice>> {
-    Ok(c.query_row(
-        &format!("{NOTICE_SELECT} WHERE session_id = ?1 ORDER BY id DESC LIMIT 1"),
-        [session_id],
-        notice_row,
-    )
-    .optional()?)
+    Ok(c
+        .query_row(
+            &format!("{NOTICE_SELECT} WHERE session_id = ?1 ORDER BY id DESC LIMIT 1"),
+            [session_id],
+            notice_row,
+        )
+        .optional()?)
 }
 
 /// The name of the queued or scheduled task running in this chat, if any
 /// ("" when it was queued without one).
 pub fn running_task_name(c: &Connection, session_id: &str) -> Result<Option<String>> {
-    Ok(c.query_row(
-        "SELECT name FROM queue WHERE session_id = ?1 AND status = 'running' LIMIT 1",
-        [session_id],
-        |r| r.get(0),
-    )
-    .optional()?)
+    Ok(c
+        .query_row(
+            "SELECT name FROM queue WHERE session_id = ?1 AND status = 'running' LIMIT 1",
+            [session_id],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 // ---------- the runner ----------
@@ -727,9 +711,10 @@ impl Tasks {
                         // The chat says it's running but nothing runs it:
                         // the run ended without finishing. Don't wait on it
                         // forever.
-                        Some(s) if s.status == "running" => {
-                            ("stopped".into(), Some("the run ended unexpectedly".into()))
-                        }
+                        Some(s) if s.status == "running" => (
+                            "stopped".into(),
+                            Some("the run ended unexpectedly".into()),
+                        ),
                         Some(s) => (
                             if s.status == "idle" {
                                 "done".into()
@@ -1317,9 +1302,7 @@ async fn get_notices(
     if let Some(sid) = q.session {
         let id = sid.clone();
         let n = s.db.call(move |c| latest_notice(c, &id)).await?;
-        return Ok(Json(
-            json!({ "session_id": sid, "notices": n.into_iter().collect::<Vec<_>>() }),
-        ));
+        return Ok(Json(json!({ "session_id": sid, "notices": n.into_iter().collect::<Vec<_>>() })));
     }
     let limit = q.limit.unwrap_or(20).clamp(1, 100);
     let (notices, last) = match q.after {
@@ -1481,16 +1464,7 @@ mod tests {
         );
         assert_eq!(clear_finished(&c).expect("clear"), 1);
 
-        add_notice(
-            &c,
-            "done",
-            "p",
-            "Relay",
-            "s1",
-            "Morning summary",
-            Some("3 new emails, none urgent"),
-        )
-        .expect("notice");
+        add_notice(&c, "done", "p", "Relay", "s1", "Morning summary", Some("3 new emails, none urgent")).expect("notice");
         add_notice(&c, "approval", "p", "Relay", "s2", "Fix build", None).expect("notice");
         let (all, last) = notices_after(&c, 0, 10).expect("notices");
         assert_eq!(all.len(), 2);
@@ -1533,11 +1507,8 @@ mod tests {
                 },
             )
             .expect("enqueue");
-            c.execute(
-                "UPDATE queue SET status = ?1 WHERE id = ?2",
-                params![status, it.id],
-            )
-            .expect("status");
+            c.execute("UPDATE queue SET status = ?1 WHERE id = ?2", params![status, it.id])
+                .expect("status");
             it.id
         };
         let running = run("running");
@@ -1549,10 +1520,7 @@ mod tests {
         .expect("edit");
         assert_eq!(update_waiting_runs(&c, "s").expect("update"), 1);
         let w = get_queue_item(&c, &waiting).expect("get").expect("item");
-        assert_eq!(
-            (w.name.as_str(), w.prompt.as_str(), w.allow_all),
-            ("New", "new prompt", true)
-        );
+        assert_eq!((w.name.as_str(), w.prompt.as_str(), w.allow_all), ("New", "new prompt", true));
         assert_eq!(w.project_id, "q");
         // Moved to another project: it starts in a new chat there.
         assert_eq!(w.session_id, None);

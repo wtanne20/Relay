@@ -31,11 +31,7 @@ impl Extra {
     /// True for the added file itself, or for the added folder and anything
     /// at any depth inside it.
     fn covers(&self, p: &Path) -> bool {
-        if self.file {
-            same_path(p, &self.path)
-        } else {
-            under(p, &self.path)
-        }
+        if self.file { same_path(p, &self.path) } else { under(p, &self.path) }
     }
 }
 
@@ -76,11 +72,7 @@ impl Sandbox {
             .iter()
             .filter_map(|p| dunce::canonicalize(p).ok())
             .collect();
-        Ok(Self {
-            root,
-            read_only,
-            extra: Vec::new(),
-        })
+        Ok(Self { root, read_only, extra: Vec::new() })
     }
 
     /// Adds the project's extra folders and files. Ones that no longer exist
@@ -90,11 +82,7 @@ impl Sandbox {
             .iter()
             .filter_map(|e| {
                 let path = dunce::canonicalize(e.path.trim()).ok()?;
-                Some(Extra {
-                    file: path.is_file(),
-                    path,
-                    write: e.write,
-                })
+                Some(Extra { file: path.is_file(), path, write: e.write })
             })
             .collect();
         self
@@ -151,10 +139,7 @@ impl Sandbox {
         let joined = self.locate(input)?;
         let canon = dunce::canonicalize(&joined).map_err(|e| anyhow!("{input}: {e}"))?;
         if !self.allowed(&canon, access) && !self.in_added_folder(&joined, access) {
-            bail!(
-                "access denied: {input} is outside the project folder{}",
-                self.denied_hint()
-            );
+            bail!("access denied: {input} is outside the project folder{}", self.denied_hint());
         }
         Ok(canon)
     }
@@ -168,10 +153,7 @@ impl Sandbox {
         if joined.exists() {
             let canon = dunce::canonicalize(&joined).map_err(|e| anyhow!("{input}: {e}"))?;
             if !self.allowed(&canon, Access::Write) && !lexical_ok {
-                bail!(
-                    "access denied: {input} is outside the project folder{}",
-                    self.denied_hint()
-                );
+                bail!("access denied: {input} is outside the project folder{}", self.denied_hint());
             }
             if canon.is_dir() {
                 bail!("{input} is a directory");
@@ -194,29 +176,19 @@ impl Sandbox {
         }
         let mut canon = dunce::canonicalize(existing).map_err(|e| anyhow!("{input}: {e}"))?;
         if !self.allowed(&canon, Access::Write) && !lexical_ok {
-            bail!(
-                "access denied: {input} is outside the project folder{}",
-                self.denied_hint()
-            );
+            bail!("access denied: {input} is outside the project folder{}", self.denied_hint());
         }
         for part in rest.iter().rev() {
             canon.push(part);
         }
         if !self.allowed(&canon, Access::Write) && !lexical_ok {
-            bail!(
-                "access denied: {input} is outside the project folder{}",
-                self.denied_hint()
-            );
+            bail!("access denied: {input} is outside the project folder{}", self.denied_hint());
         }
         Ok(canon)
     }
 
     fn denied_hint(&self) -> &'static str {
-        if self.extra.is_empty() {
-            ""
-        } else {
-            " and the folders and files added to the project (or is read-only)"
-        }
+        if self.extra.is_empty() { "" } else { " and the folders and files added to the project (or is read-only)" }
     }
 
     fn join(&self, input: &str) -> Result<PathBuf> {
@@ -400,26 +372,11 @@ mod tests {
         std::fs::write(base.join("secret.txt"), "s").unwrap();
         let s = |p: PathBuf| p.to_string_lossy().into_owned();
         let sb = Sandbox::new(&proj, &[]).unwrap().with_extra(&[
-            ExtraPath {
-                path: s(docs.clone()),
-                write: false,
-            },
-            ExtraPath {
-                path: s(notes.clone()),
-                write: true,
-            },
-            ExtraPath {
-                path: s(base.join("one.txt")),
-                write: false,
-            },
-            ExtraPath {
-                path: s(base.join("two.txt")),
-                write: true,
-            },
-            ExtraPath {
-                path: s(base.join("missing")),
-                write: true,
-            },
+            ExtraPath { path: s(docs.clone()), write: false },
+            ExtraPath { path: s(notes.clone()), write: true },
+            ExtraPath { path: s(base.join("one.txt")), write: false },
+            ExtraPath { path: s(base.join("two.txt")), write: true },
+            ExtraPath { path: s(base.join("missing")), write: true },
         ]);
         assert_eq!(sb.extra.len(), 4);
         // Read-only folder: read anything inside, change nothing.
@@ -433,27 +390,15 @@ mod tests {
         assert!(sb.resolve_for_write(&s(notes.join("deep/new.md"))).is_ok());
         assert!(sb.contains_lexical(&s(notes.join("x"))));
         // Single files: only that file, never its neighbours.
-        assert!(
-            sb.resolve_existing(&s(base.join("one.txt")), Access::Read)
-                .is_ok()
-        );
+        assert!(sb.resolve_existing(&s(base.join("one.txt")), Access::Read).is_ok());
         assert!(sb.resolve_for_write(&s(base.join("one.txt"))).is_err());
         assert!(sb.resolve_for_write(&s(base.join("two.txt"))).is_ok());
-        assert!(
-            sb.resolve_existing(&s(base.join("secret.txt")), Access::Read)
-                .is_err()
-        );
+        assert!(sb.resolve_existing(&s(base.join("secret.txt")), Access::Read).is_err());
         assert!(sb.resolve_for_write(&s(base.join("three.txt"))).is_err());
         assert!(sb.resolve_existing(&s(base.clone()), Access::Read).is_err());
         // Escapes through ".." from an added folder are still caught.
-        assert!(
-            sb.resolve_existing(&format!("{}/../secret.txt", s(docs.clone())), Access::Read)
-                .is_err()
-        );
-        assert!(
-            sb.resolve_for_write(&format!("{}/../escape.txt", s(notes.clone())))
-                .is_err()
-        );
+        assert!(sb.resolve_existing(&format!("{}/../secret.txt", s(docs.clone())), Access::Read).is_err());
+        assert!(sb.resolve_for_write(&format!("{}/../escape.txt", s(notes.clone()))).is_err());
         std::fs::remove_dir_all(&base).unwrap();
     }
 

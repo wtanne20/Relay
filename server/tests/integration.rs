@@ -812,33 +812,18 @@ async fn settings_skills_and_approvals() {
 
     // Rules can be added by hand, checked, and removed.
     let (st, _) = h
-        .post(
-            "/approval-rules",
-            json!({"kind": "command", "pattern": "ls | sh"}),
-        )
+        .post("/approval-rules", json!({"kind": "command", "pattern": "ls | sh"}))
         .await;
     assert_eq!(st, 400);
     let (st, v) = h
-        .post(
-            "/approval-rules",
-            json!({"kind": "web", "pattern": "https://www.Example.com/docs"}),
-        )
+        .post("/approval-rules", json!({"kind": "web", "pattern": "https://www.Example.com/docs"}))
         .await;
     assert_eq!((st, v["pattern"].as_str()), (200, Some("example.com")));
     let (st, _) = h
-        .req(
-            reqwest::Method::DELETE,
-            &format!("/approval-rules/{rule_id}"),
-            None,
-        )
+        .req(reqwest::Method::DELETE, &format!("/approval-rules/{rule_id}"), None)
         .await;
     assert_eq!(st, 200);
-    assert_eq!(
-        h.get("/approval-rules").await["rules"]
-            .as_array()
-            .map(Vec::len),
-        Some(1)
-    );
+    assert_eq!(h.get("/approval-rules").await["rules"].as_array().map(Vec::len), Some(1));
 
     // Stopping while waiting for approval ends the task.
     let (st, _) = h
@@ -1212,10 +1197,7 @@ async fn routing_settings_and_speed_stats() {
         .await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["settings"]["routing"]["enabled"], true);
-    assert_eq!(
-        v["model_restarting"], false,
-        "routing doesn't restart the model"
-    );
+    assert_eq!(v["model_restarting"], false, "routing doesn't restart the model");
 
     // Every reply records which model wrote it and how fast.
     let (_, v) = h.post("/projects/chats/sessions", json!({})).await;
@@ -1386,10 +1368,7 @@ async fn deleting_a_model_frees_its_files() {
     if !current.is_empty() && std::path::Path::new(&current).is_file() {
         let (st, v) = h.post("/models/delete", json!({"path": current})).await;
         assert!(st == 409 || st == 400, "{st} {v}");
-        assert!(
-            std::path::Path::new(&current).is_file(),
-            "default model kept"
-        );
+        assert!(std::path::Path::new(&current).is_file(), "default model kept");
     }
     let outside = h.dir.join("elsewhere.gguf");
     std::fs::write(&outside, b"x").expect("write");
@@ -1736,14 +1715,8 @@ async fn linked_device_pairs_with_a_code_and_hosts_a_project() {
     let cfg = relay::link::pair_and_save(&dev_cfg, &h.base, &code, Some("laptop"), Some(&home))
         .await
         .expect("pair");
-    assert_eq!(
-        cfg.api_token, h.token,
-        "the window gets the brain's API token"
-    );
-    assert_eq!(
-        relay::link::DeviceConfig::load(&dev_cfg).as_ref(),
-        Some(&cfg)
-    );
+    assert_eq!(cfg.api_token, h.token, "the window gets the brain's API token");
+    assert_eq!(relay::link::DeviceConfig::load(&dev_cfg).as_ref(), Some(&cfg));
     // The code is single-use.
     assert!(
         relay::link::pair_and_save(&dev_cfg, &h.base, &code, Some("laptop"), Some(&home))
@@ -1761,11 +1734,9 @@ async fn linked_device_pairs_with_a_code_and_hosts_a_project() {
     let shutdown = tokio_util::sync::CancellationToken::new();
     let states = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = states.clone();
-    tokio::spawn(relay::link::run_device_link(
-        cfg.clone(),
-        shutdown.clone(),
-        move |s| seen.lock().unwrap().push(s),
-    ));
+    tokio::spawn(relay::link::run_device_link(cfg.clone(), shutdown.clone(), move |s| {
+        seen.lock().unwrap().push(s)
+    }));
     let mut connected = false;
     for _ in 0..100 {
         if h.get("/devices").await["devices"][0]["connected"] == true {
@@ -1775,12 +1746,7 @@ async fn linked_device_pairs_with_a_code_and_hosts_a_project() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(connected, "device never connected");
-    assert!(
-        states
-            .lock()
-            .unwrap()
-            .contains(&relay::link::LinkState::Connected)
-    );
+    assert!(states.lock().unwrap().contains(&relay::link::LinkState::Connected));
     let device_id = cfg.device_id.clone();
 
     // Browse the laptop's folders from the brain.
@@ -1810,9 +1776,7 @@ async fn linked_device_pairs_with_a_code_and_hosts_a_project() {
     assert_eq!(s, 400);
 
     // The brain's agent writes a file in the laptop's project folder.
-    let (_, v) = h
-        .post(&format!("/projects/{pid}/sessions"), json!({}))
-        .await;
+    let (_, v) = h.post(&format!("/projects/{pid}/sessions"), json!({})).await;
     let sid = v["session"]["id"].as_str().expect("id").to_string();
     let mut ws = h.ws(&sid).await;
     ws.next().await;
@@ -1847,26 +1811,16 @@ async fn linked_device_pairs_with_a_code_and_hosts_a_project() {
     // The laptop's notes become searchable; the files stay on the laptop.
     let notes = home.join("notes");
     std::fs::create_dir_all(&notes).expect("mkdir");
-    std::fs::write(
-        notes.join("bike.md"),
-        "# Bike\nThe bike lock code is 4471.\n",
-    )
-    .expect("note");
+    std::fs::write(notes.join("bike.md"), "# Bike\nThe bike lock code is 4471.\n").expect("note");
     let (s, v) = h
-        .post(
-            "/knowledge",
-            json!({"device_id": device_id, "path": notes.to_string_lossy()}),
-        )
+        .post("/knowledge", json!({"device_id": device_id, "path": notes.to_string_lossy()}))
         .await;
     assert_eq!(s, 201, "{v}");
     assert_eq!(v["folder"]["computer"], "laptop");
     let kid = v["folder"]["id"].as_str().expect("id").to_string();
     // Folders outside what the laptop shares are refused.
     let (s, v) = h
-        .post(
-            "/knowledge",
-            json!({"device_id": device_id, "path": h.dir.to_string_lossy()}),
-        )
+        .post("/knowledge", json!({"device_id": device_id, "path": h.dir.to_string_lossy()}))
         .await;
     assert_eq!(s, 400, "{v}");
     let mut found = Value::Null;
@@ -1880,19 +1834,12 @@ async fn linked_device_pairs_with_a_code_and_hosts_a_project() {
     }
     assert_eq!(found["hits"][0]["computer"], "laptop", "{found}");
     assert_eq!(found["hits"][0]["rel"], "bike.md");
-    assert!(
-        found["hits"][0]["text"]
-            .as_str()
-            .unwrap_or("")
-            .contains("4471")
-    );
+    assert!(found["hits"][0]["text"].as_str().unwrap_or("").contains("4471"));
     // The index lives with the laptop's data, not the brain's.
     assert!(h.dir.join("laptop-data/knowledge.db").exists());
     let list = h.get("/knowledge").await;
     assert_eq!(list["folders"][0]["status"]["files"], 1, "{list}");
-    let (s, _) = h
-        .req(reqwest::Method::DELETE, &format!("/knowledge/{kid}"), None)
-        .await;
+    let (s, _) = h.req(reqwest::Method::DELETE, &format!("/knowledge/{kid}"), None).await;
     assert_eq!(s, 204);
     assert_eq!(h.get("/knowledge").await["folders"], json!([]));
 
@@ -1909,22 +1856,14 @@ async fn linked_device_pairs_with_a_code_and_hosts_a_project() {
     assert!(offline, "device never went offline");
 
     // Removing the device revokes its key.
-    let (s, _) = h
-        .req(
-            reqwest::Method::DELETE,
-            &format!("/devices/{device_id}"),
-            None,
-        )
-        .await;
+    let (s, _) = h.req(reqwest::Method::DELETE, &format!("/devices/{device_id}"), None).await;
     assert_eq!(s, 200);
     let mut req = format!("{}/devices/link", h.ws_base)
         .into_client_request()
         .expect("req");
     req.headers_mut().insert(
         "Authorization",
-        format!("Bearer {}", cfg.device_key)
-            .parse()
-            .expect("header"),
+        format!("Bearer {}", cfg.device_key).parse().expect("header"),
     );
     assert!(tokio_tungstenite::connect_async(req).await.is_err());
     let _ = std::fs::remove_dir_all(&h.dir);
@@ -1945,35 +1884,23 @@ async fn documents_are_indexed_searched_and_given_to_the_agent() {
     // Nothing searchable yet: chats don't get the document tools.
     assert_eq!(h.get("/knowledge").await["folders"], json!([]));
 
-    let (s, v) = h
-        .post("/knowledge", json!({"path": docs.to_string_lossy()}))
-        .await;
+    let (s, v) = h.post("/knowledge", json!({"path": docs.to_string_lossy()})).await;
     assert_eq!(s, 201, "{v}");
     let id = v["folder"]["id"].as_str().expect("id").to_string();
     assert_eq!(v["folder"]["device_id"], "");
     // The same folder (or one inside it) can't be added twice.
     let (s, v) = h
-        .post(
-            "/knowledge",
-            json!({"path": docs.join("taxes").to_string_lossy()}),
-        )
+        .post("/knowledge", json!({"path": docs.join("taxes").to_string_lossy()}))
         .await;
     assert_eq!(s, 400, "{v}");
-    let (s, _) = h
-        .post(
-            "/knowledge",
-            json!({"path": h.dir.join("missing").to_string_lossy()}),
-        )
-        .await;
+    let (s, _) = h.post("/knowledge", json!({"path": h.dir.join("missing").to_string_lossy()})).await;
     assert_eq!(s, 400);
 
     // Indexing runs in the background.
     let mut indexed = false;
     for _ in 0..100 {
         let l = h.get("/knowledge").await;
-        if l["folders"][0]["status"]["indexed_at"].is_string()
-            && l["folders"][0]["status"]["indexing"] == false
-        {
+        if l["folders"][0]["status"]["indexed_at"].is_string() && l["folders"][0]["status"]["indexing"] == false {
             assert_eq!(l["folders"][0]["status"]["files"], 2, "{l}");
             indexed = true;
             break;
@@ -1991,18 +1918,11 @@ async fn documents_are_indexed_searched_and_given_to_the_agent() {
     let mut ws = h.ws(&sid).await;
     ws.next().await;
     let (s, v) = h
-        .post(
-            &format!("/sessions/{sid}/prompt"),
-            json!({"content": "docs: who is my accountant"}),
-        )
+        .post(&format!("/sessions/{sid}/prompt"), json!({"content": "docs: who is my accountant"}))
         .await;
     assert_eq!(s, 202, "{v}");
     let events = ws.until_status(&["done", "error", "stopped"]).await;
-    assert_eq!(
-        events.last().map(|e| e["status"].clone()),
-        Some(json!("done")),
-        "{events:#?}"
-    );
+    assert_eq!(events.last().map(|e| e["status"].clone()), Some(json!("done")), "{events:#?}");
     let msgs = h.get(&format!("/sessions/{sid}/messages")).await;
     let tool = msgs["messages"]
         .as_array()
@@ -2015,23 +1935,11 @@ async fn documents_are_indexed_searched_and_given_to_the_agent() {
     assert!(out.contains("taxes/2025.md (lines 1-4)"), "{out}");
     assert!(out.contains("Dana Ruiz"), "{out}");
 
-    let (s, _) = h
-        .req(
-            reqwest::Method::POST,
-            &format!("/knowledge/{id}/reindex"),
-            None,
-        )
-        .await;
+    let (s, _) = h.req(reqwest::Method::POST, &format!("/knowledge/{id}/reindex"), None).await;
     assert_eq!(s, 200);
-    let (s, v) = h
-        .req(reqwest::Method::DELETE, &format!("/knowledge/{id}"), None)
-        .await;
+    let (s, v) = h.req(reqwest::Method::DELETE, &format!("/knowledge/{id}"), None).await;
     assert_eq!(s, 204, "{v}");
-    assert!(
-        h.get("/knowledge/search?q=accountant").await["hits"]
-            .as_array()
-            .is_some_and(|a| a.is_empty())
-    );
+    assert!(h.get("/knowledge/search?q=accountant").await["hits"].as_array().is_some_and(|a| a.is_empty()));
     let _ = std::fs::remove_dir_all(&h.dir);
 }
 
@@ -2058,19 +1966,13 @@ async fn queued_and_scheduled_tasks_run_in_the_background() {
     // Validation.
     let (s, v) = h.post("/queue", json!({"prompt": "   "})).await;
     assert_eq!(s, 400, "{v}");
-    let (s, v) = h
-        .post("/queue", json!({"prompt": "hi", "project_id": "nope"}))
-        .await;
+    let (s, v) = h.post("/queue", json!({"prompt": "hi", "project_id": "nope"})).await;
     assert_eq!(s, 404, "{v}");
 
     // Two tasks in the plain chats space: both run, one after another, each in its own chat.
-    let (s, a) = h
-        .post("/queue", json!({"prompt": "first task", "name": "First"}))
-        .await;
+    let (s, a) = h.post("/queue", json!({"prompt": "first task", "name": "First"})).await;
     assert_eq!(s, 201, "{a}");
-    let (s, b) = h
-        .post("/queue", json!({"prompt": "second task\nwith details"}))
-        .await;
+    let (s, b) = h.post("/queue", json!({"prompt": "second task\nwith details"})).await;
     assert_eq!(s, 201, "{b}");
     assert_eq!(b["item"]["name"], "second task");
     let q = h.get("/queue").await;
@@ -2090,12 +1992,7 @@ async fn queued_and_scheduled_tasks_run_in_the_background() {
     assert_eq!(session["session"]["status"], "done");
 
     // A follow-up for an existing chat runs in that chat.
-    let (s, v) = h
-        .post(
-            "/queue",
-            json!({"prompt": "and another thing", "session_id": first_chat}),
-        )
-        .await;
+    let (s, v) = h.post("/queue", json!({"prompt": "and another thing", "session_id": first_chat})).await;
     assert_eq!(s, 201, "{v}");
     h.wait_queue_idle().await;
     let msgs = h.get(&format!("/sessions/{first_chat}/messages")).await;
@@ -2109,42 +2006,27 @@ async fn queued_and_scheduled_tasks_run_in_the_background() {
 
     // Finished tasks were logged for phones that check in.
     let n = h.get(&format!("/notices?after={start}")).await;
-    let done: Vec<&Value> = n["notices"]
-        .as_array()
-        .expect("arr")
-        .iter()
-        .filter(|x| x["status"] == "done")
-        .collect();
+    let done: Vec<&Value> = n["notices"].as_array().expect("arr").iter().filter(|x| x["status"] == "done").collect();
     assert!(done.len() >= 3, "{n}");
     assert!(done.iter().any(|x| x["title"] == "First"), "{n}");
     // Each with a line on what happened, written by the model for a task.
     assert!(
-        done.iter()
-            .any(|x| x["title"] == "First" && x["summary"] == "Mock task summary: all done."),
+        done.iter().any(|x| x["title"] == "First" && x["summary"] == "Mock task summary: all done."),
         "{n}"
     );
     // A phone watching one chat asks for its newest notice.
     let one = h.get(&format!("/notices?session={first_chat}")).await;
     assert_eq!(one["session_id"], first_chat.as_str());
     assert_eq!(one["notices"][0]["status"], "done", "{one}");
-    assert_eq!(
-        one["notices"][0]["summary"], "Mock task summary: all done.",
-        "{one}"
-    );
+    assert_eq!(one["notices"][0]["summary"], "Mock task summary: all done.", "{one}");
 
     // Schedules.
     let (s, v) = h
-        .post(
-            "/schedules",
-            json!({"prompt": "summary", "repeat": {"kind": "daily", "time": "99:00"}}),
-        )
+        .post("/schedules", json!({"prompt": "summary", "repeat": {"kind": "daily", "time": "99:00"}}))
         .await;
     assert_eq!(s, 400, "{v}");
     let (s, v) = h
-        .post(
-            "/schedules",
-            json!({"prompt": "summary", "repeat": {"kind": "once", "at": "2001-01-01T08:00"}}),
-        )
+        .post("/schedules", json!({"prompt": "summary", "repeat": {"kind": "once", "at": "2001-01-01T08:00"}}))
         .await;
     assert_eq!(s, 400, "{v}");
     let (s, v) = h
@@ -2170,58 +2052,28 @@ async fn queued_and_scheduled_tasks_run_in_the_background() {
     assert_eq!(sched["last_status"], "done", "{sched}");
     let chat = sched["last_session_id"].as_str().expect("chat").to_string();
     let msgs = h.get(&format!("/sessions/{chat}/messages")).await;
-    let users = msgs["messages"]
-        .as_array()
-        .expect("arr")
-        .iter()
-        .filter(|m| m["role"] == "user")
-        .count();
+    let users = msgs["messages"].as_array().expect("arr").iter().filter(|m| m["role"] == "user").count();
     assert_eq!(users, 2);
 
     // Turning it off clears the next run; deleting removes it.
     let (s, v) = h
-        .req(
-            reqwest::Method::PATCH,
-            &format!("/schedules/{id}"),
-            Some(json!({"enabled": false})),
-        )
+        .req(reqwest::Method::PATCH, &format!("/schedules/{id}"), Some(json!({"enabled": false})))
         .await;
     assert_eq!(s, 200, "{v}");
     assert!(v["schedule"]["next_run"].is_null(), "{v}");
-    let (s, _) = h
-        .req(reqwest::Method::DELETE, &format!("/schedules/{id}"), None)
-        .await;
+    let (s, _) = h.req(reqwest::Method::DELETE, &format!("/schedules/{id}"), None).await;
     assert_eq!(s, 200);
-    assert_eq!(
-        h.get("/schedules").await["schedules"]
-            .as_array()
-            .map(Vec::len),
-        Some(0)
-    );
+    assert_eq!(h.get("/schedules").await["schedules"].as_array().map(Vec::len), Some(0));
 
     // A message for a chat that's still working waits for it, without
     // holding up other queued work.
-    let (_, v) = h
-        .post("/projects/chats/sessions", json!({"title": "Busy"}))
-        .await;
+    let (_, v) = h.post("/projects/chats/sessions", json!({"title": "Busy"})).await;
     let busy = v["session"]["id"].as_str().expect("id").to_string();
-    let (s, _) = h
-        .post(
-            &format!("/sessions/{busy}/prompt"),
-            json!({"content": "slow story"}),
-        )
-        .await;
+    let (s, _) = h.post(&format!("/sessions/{busy}/prompt"), json!({"content": "slow story"})).await;
     assert_eq!(s, 202);
-    let (s, v) = h
-        .post(
-            &format!("/sessions/{busy}/prompt"),
-            json!({"content": "too soon"}),
-        )
-        .await;
+    let (s, v) = h.post(&format!("/sessions/{busy}/prompt"), json!({"content": "too soon"})).await;
     assert_eq!(s, 409, "{v}");
-    let (s, follow) = h
-        .post("/queue", json!({"prompt": "then this", "session_id": busy}))
-        .await;
+    let (s, follow) = h.post("/queue", json!({"prompt": "then this", "session_id": busy})).await;
     assert_eq!(s, 201, "{follow}");
     assert_eq!(follow["item"]["follow_up"], true);
     let (s, _) = h.post("/queue", json!({"prompt": "unrelated job"})).await;
@@ -2230,15 +2082,9 @@ async fn queued_and_scheduled_tasks_run_in_the_background() {
     for _ in 0..100 {
         let q = h.get("/queue").await;
         let items = q["items"].as_array().expect("items");
-        let f = items
-            .iter()
-            .find(|i| i["id"] == follow["item"]["id"])
-            .expect("follow-up");
+        let f = items.iter().find(|i| i["id"] == follow["item"]["id"]).expect("follow-up");
         assert_eq!(f["status"], "queued", "{q}");
-        if items
-            .iter()
-            .any(|i| i["name"] == "unrelated job" && i["status"] == "done")
-        {
+        if items.iter().any(|i| i["name"] == "unrelated job" && i["status"] == "done") {
             unrelated_done = true;
             break;
         }
@@ -2261,10 +2107,7 @@ async fn queued_and_scheduled_tasks_run_in_the_background() {
     // Clearing finished tasks empties the list.
     let (s, v) = h.post("/queue/clear", json!({})).await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(
-        h.get("/queue").await["items"].as_array().map(Vec::len),
-        Some(0)
-    );
+    assert_eq!(h.get("/queue").await["items"].as_array().map(Vec::len), Some(0));
 }
 
 #[tokio::test]
@@ -2326,11 +2169,7 @@ async fn allow_everything_tasks_skip_approval() {
     }
     assert!(asked, "the task never asked for approval");
     let (s, _) = h
-        .req(
-            reqwest::Method::DELETE,
-            &format!("/queue/{}", id.as_str().expect("id")),
-            None,
-        )
+        .req(reqwest::Method::DELETE, &format!("/queue/{}", id.as_str().expect("id")), None)
         .await;
     assert_eq!(s, 200);
     h.wait_queue_idle().await;
@@ -2393,12 +2232,7 @@ async fn scheduled_runs_can_be_stopped_and_edited_while_running() {
     let mut running = false;
     for _ in 0..50 {
         let q = h.get("/queue").await;
-        if q["items"]
-            .as_array()
-            .expect("items")
-            .iter()
-            .any(|i| i["id"] == first_id.as_str() && i["status"] == "running")
-        {
+        if q["items"].as_array().expect("items").iter().any(|i| i["id"] == first_id.as_str() && i["status"] == "running") {
             running = true;
             break;
         }
@@ -2411,36 +2245,19 @@ async fn scheduled_runs_can_be_stopped_and_edited_while_running() {
 
     // Editing the schedule while it runs changes the run that's waiting.
     let (s, v) = h
-        .req(
-            reqwest::Method::PATCH,
-            &format!("/schedules/{id}"),
-            Some(json!({"prompt": "quick hello"})),
-        )
+        .req(reqwest::Method::PATCH, &format!("/schedules/{id}"), Some(json!({"prompt": "quick hello"})))
         .await;
     assert_eq!(s, 200, "{v}");
     let q = h.get("/queue").await;
-    let waiting = q["items"]
-        .as_array()
-        .expect("items")
-        .iter()
-        .find(|i| i["id"] == second_id.as_str())
-        .cloned()
-        .expect("waiting run");
+    let waiting = q["items"].as_array().expect("items").iter().find(|i| i["id"] == second_id.as_str()).cloned().expect("waiting run");
     assert_eq!(waiting["prompt"], "quick hello", "{q}");
 
     // Stop ends the running one; the edited one then runs and finishes.
-    let (s, v) = h
-        .req(reqwest::Method::DELETE, &format!("/queue/{first_id}"), None)
-        .await;
+    let (s, v) = h.req(reqwest::Method::DELETE, &format!("/queue/{first_id}"), None).await;
     assert_eq!(s, 200, "{v}");
     let q = h.wait_queue_idle().await;
     let items = q["items"].as_array().expect("items");
-    let status = |qid: &str| {
-        items
-            .iter()
-            .find(|i| i["id"] == qid)
-            .map(|i| i["status"].clone())
-    };
+    let status = |qid: &str| items.iter().find(|i| i["id"] == qid).map(|i| i["status"].clone());
     assert_eq!(status(&first_id), Some(json!("stopped")), "{q}");
     assert_eq!(status(&second_id), Some(json!("done")), "{q}");
     let _ = std::fs::remove_dir_all(&h.dir);
@@ -2449,36 +2266,20 @@ async fn scheduled_runs_can_be_stopped_and_edited_while_running() {
 #[tokio::test]
 async fn messages_sent_while_the_agent_works_steer_it() {
     let h = Harness::start().await;
-    let (_, v) = h
-        .post("/projects/chats/sessions", json!({"title": "Steer"}))
-        .await;
+    let (_, v) = h.post("/projects/chats/sessions", json!({"title": "Steer"})).await;
     let id = v["session"]["id"].as_str().expect("id").to_string();
 
     // Nothing running: there's nothing to steer.
-    let (s, v) = h
-        .post(&format!("/sessions/{id}/steer"), json!({"text": "hi"}))
-        .await;
+    let (s, v) = h.post(&format!("/sessions/{id}/steer"), json!({"text": "hi"})).await;
     assert_eq!(s, 409, "{v}");
 
     // A message sent while the reply is being written is read right after
     // it, in the same run, and answered too.
-    let (s, _) = h
-        .post(
-            &format!("/sessions/{id}/prompt"),
-            json!({"content": "steer me"}),
-        )
-        .await;
+    let (s, _) = h.post(&format!("/sessions/{id}/prompt"), json!({"content": "steer me"})).await;
     assert_eq!(s, 202);
-    let (s, v) = h
-        .post(&format!("/sessions/{id}/steer"), json!({"text": "  "}))
-        .await;
+    let (s, v) = h.post(&format!("/sessions/{id}/steer"), json!({"text": "  "})).await;
     assert_eq!(s, 400, "{v}");
-    let (s, v) = h
-        .post(
-            &format!("/sessions/{id}/steer"),
-            json!({"text": "also check the tests"}),
-        )
-        .await;
+    let (s, v) = h.post(&format!("/sessions/{id}/steer"), json!({"text": "also check the tests"})).await;
     assert_eq!(s, 202, "{v}");
     assert_eq!(v["pending"], json!(["also check the tests"]));
     let mut done = false;
@@ -2495,37 +2296,18 @@ async fn messages_sent_while_the_agent_works_steer_it() {
         .as_array()
         .expect("arr")
         .iter()
-        .map(|m| {
-            (
-                m["role"].as_str().unwrap_or("").to_string(),
-                m["content"].as_str().unwrap_or("").to_string(),
-            )
-        })
+        .map(|m| (m["role"].as_str().unwrap_or("").to_string(), m["content"].as_str().unwrap_or("").to_string()))
         .collect();
     let roles: Vec<&str> = seen.iter().map(|(r, _)| r.as_str()).collect();
-    assert_eq!(
-        roles,
-        ["user", "assistant", "user", "assistant"],
-        "{seen:?}"
-    );
+    assert_eq!(roles, ["user", "assistant", "user", "assistant"], "{seen:?}");
     assert_eq!(seen[2].1, "also check the tests");
     assert_eq!(seen[3].1, "You said: also check the tests");
 
     // A run that is stopped before it reads the message passes it on to
     // the queue, so it is sent next instead of being lost.
-    let (s, _) = h
-        .post(
-            &format!("/sessions/{id}/prompt"),
-            json!({"content": "slow story"}),
-        )
-        .await;
+    let (s, _) = h.post(&format!("/sessions/{id}/prompt"), json!({"content": "slow story"})).await;
     assert_eq!(s, 202);
-    let (s, _) = h
-        .post(
-            &format!("/sessions/{id}/steer"),
-            json!({"text": "then this"}),
-        )
-        .await;
+    let (s, _) = h.post(&format!("/sessions/{id}/steer"), json!({"text": "then this"})).await;
     assert_eq!(s, 202);
     let (s, _) = h.post(&format!("/sessions/{id}/stop"), json!({})).await;
     assert_eq!(s, 200);
@@ -2611,9 +2393,7 @@ async fn custom_tools_are_added_edited_and_run_as_quoted_commands() {
         )
         .await;
     assert_eq!(st, 200);
-    let (_, v) = h
-        .post(&format!("/projects/{pid}/sessions"), json!({}))
-        .await;
+    let (_, v) = h.post(&format!("/projects/{pid}/sessions"), json!({})).await;
     let sid = v["session"]["id"].as_str().expect("id").to_string();
     let mut ws = h.ws(&sid).await;
     assert_eq!(ws.next().await["type"], "hello");
@@ -2630,10 +2410,7 @@ async fn custom_tools_are_added_edited_and_run_as_quoted_commands() {
     let args: Value =
         serde_json::from_str(req["approval"]["arguments"].as_str().expect("args")).expect("json");
     assert_eq!(args["command"], "echo 'hi; echo pwned'");
-    let call_id = req["approval"]["tool_call_id"]
-        .as_str()
-        .expect("id")
-        .to_string();
+    let call_id = req["approval"]["tool_call_id"].as_str().expect("id").to_string();
     let (st, v) = h
         .post(
             &format!("/sessions/{sid}/approval"),
@@ -2663,17 +2440,10 @@ async fn custom_tools_are_added_edited_and_run_as_quoted_commands() {
         .await;
     assert_eq!(st, 202);
     let result = ws.until_type("tool_result").await;
-    assert!(
-        result["content"]
-            .as_str()
-            .unwrap_or("")
-            .contains("turned off")
-    );
+    assert!(result["content"].as_str().unwrap_or("").contains("turned off"));
     ws.until_status(&["done", "error", "stopped"]).await;
 
-    let (st, v) = h
-        .req(reqwest::Method::DELETE, "/tools/say_back", None)
-        .await;
+    let (st, v) = h.req(reqwest::Method::DELETE, "/tools/say_back", None).await;
     assert_eq!(st, 200);
     assert_eq!(v["custom"], json!([]));
     let _ = std::fs::remove_dir_all(&h.dir);
@@ -2714,10 +2484,7 @@ async fn imported_tools_come_in_turned_off() {
         )
         .await;
     assert_eq!(st, 400);
-    assert_eq!(
-        h.get("/tools").await["custom"].as_array().map(Vec::len),
-        Some(1)
-    );
+    assert_eq!(h.get("/tools").await["custom"].as_array().map(Vec::len), Some(1));
 
     // A new tool is added and one with the same name replaces it, all off.
     let (st, v) = h
@@ -2788,11 +2555,7 @@ async fn mcp_servers_connect_and_their_tools_go_through_approvals() {
     let (st, v) = h.post("/mcp/test", stdio.clone()).await;
     assert_eq!(st, 200);
     assert_eq!(v["ok"], true, "{v}");
-    assert_eq!(
-        v["tools"].as_array().map(Vec::len),
-        Some(3),
-        "both pages: {v}"
-    );
+    assert_eq!(v["tools"].as_array().map(Vec::len), Some(3), "both pages: {v}");
     let (st, v) = h.post("/mcp/servers", stdio.clone()).await;
     assert_eq!(st, 201, "{v}");
     assert_eq!(v["transport"], "stdio");
@@ -2859,10 +2622,7 @@ async fn mcp_servers_connect_and_their_tools_go_through_approvals() {
     let rule = req["approval"]["suggested_rule"].clone();
     assert_eq!(rule["kind"], "mcp");
     assert_eq!(rule["pattern"], "mock__add_note");
-    let call_id = req["approval"]["tool_call_id"]
-        .as_str()
-        .expect("id")
-        .to_string();
+    let call_id = req["approval"]["tool_call_id"].as_str().expect("id").to_string();
     let (st, v) = h
         .post(
             &format!("/sessions/{sid}/approval"),
@@ -2887,11 +2647,7 @@ async fn mcp_servers_connect_and_their_tools_go_through_approvals() {
         !events.iter().any(|e| e["type"] == "approval_request"),
         "the rule should cover it"
     );
-    assert!(
-        events
-            .iter()
-            .any(|e| e["type"] == "tool_result" && e["content"] == "saved note: eggs")
-    );
+    assert!(events.iter().any(|e| e["type"] == "tool_result" && e["content"] == "saved note: eggs"));
 
     // An error from the server reaches the model as an error.
     let (st, v) = h
@@ -2903,10 +2659,7 @@ async fn mcp_servers_connect_and_their_tools_go_through_approvals() {
         .await;
     assert_eq!(st, 200, "{v}");
     let (st, _) = h
-        .post(
-            &format!("/sessions/{sid}/prompt"),
-            json!({"content": "tool:mock__fail {}"}),
-        )
+        .post(&format!("/sessions/{sid}/prompt"), json!({"content": "tool:mock__fail {}"}))
         .await;
     assert_eq!(st, 202);
     let result = ws.until_type("tool_result").await;
@@ -2921,10 +2674,7 @@ async fn mcp_servers_connect_and_their_tools_go_through_approvals() {
         .req(reqwest::Method::PUT, "/mcp/servers/mock", Some(off))
         .await;
     assert_eq!(st, 200, "{v}");
-    assert_eq!(
-        v["status"]["state"], "ready",
-        "a tool switch doesn't reconnect"
-    );
+    assert_eq!(v["status"]["state"], "ready", "a tool switch doesn't reconnect");
     let (st, _) = h
         .post(
             &format!("/sessions/{sid}/prompt"),
@@ -2933,21 +2683,16 @@ async fn mcp_servers_connect_and_their_tools_go_through_approvals() {
         .await;
     assert_eq!(st, 202);
     let result = ws.until_type("tool_result").await;
-    assert!(
-        result["content"]
-            .as_str()
-            .unwrap_or("")
-            .contains("turned off"),
-        "{result}"
-    );
+    assert!(result["content"].as_str().unwrap_or("").contains("turned off"), "{result}");
     ws.until_status(&["done", "error", "stopped"]).await;
 
     // The activity log shows the calls with their arguments.
     let log = h.get("/activity?limit=10").await;
     let entries = log["entries"].as_array().expect("entries");
     assert!(
-        entries.iter().any(|e| e["tool"] == "mock__add_note"
-            && e["detail"].as_str().unwrap_or("").contains("milk")),
+        entries
+            .iter()
+            .any(|e| e["tool"] == "mock__add_note" && e["detail"].as_str().unwrap_or("").contains("milk")),
         "{log}"
     );
 
@@ -2955,17 +2700,13 @@ async fn mcp_servers_connect_and_their_tools_go_through_approvals() {
     let (st, v) = h.post("/mcp/servers/mock/restart", json!({})).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["status"]["state"], "ready", "{v}");
-    let (st, v) = h
-        .req(reqwest::Method::DELETE, "/mcp/servers/mock", None)
-        .await;
+    let (st, v) = h.req(reqwest::Method::DELETE, "/mcp/servers/mock", None).await;
     assert_eq!(st, 200);
     assert_eq!(v["servers"], json!([]));
 
     // A Streamable HTTP server with a sign-in header, added by pasting a
     // README-style config.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
     tokio::spawn(async move {
         let _ = axum::serve(listener, common::mock_mcp::router()).await;
@@ -3005,18 +2746,12 @@ async fn mcp_servers_connect_and_their_tools_go_through_approvals() {
 #[tokio::test]
 async fn agent_notifications_progress_questions_and_done() {
     let h = Harness::start().await;
-    let start = h.get("/notices").await["last_id"]
-        .as_i64()
-        .expect("last_id");
+    let start = h.get("/notices").await["last_id"].as_i64().expect("last_id");
     let dir = h.dir.join("notify");
     std::fs::create_dir_all(&dir).expect("mkdir");
-    let (_, v) = h
-        .post("/projects", json!({"path": dir.to_string_lossy()}))
-        .await;
+    let (_, v) = h.post("/projects", json!({"path": dir.to_string_lossy()})).await;
     let pid = v["project"]["id"].as_str().expect("id").to_string();
-    let (_, v) = h
-        .post(&format!("/projects/{pid}/sessions"), json!({}))
-        .await;
+    let (_, v) = h.post(&format!("/projects/{pid}/sessions"), json!({})).await;
     let sid = v["session"]["id"].as_str().expect("id").to_string();
     let mut ws = h.ws(&sid).await;
     assert_eq!(ws.next().await["type"], "hello");
@@ -3024,15 +2759,10 @@ async fn agent_notifications_progress_questions_and_done() {
     let prompt = |text: &str| h.post(&prompt_path, json!({ "content": text }));
 
     // --- an update with progress ---
-    let (st, _) =
-        prompt(r#"tool:notify {"message":"Copied 40 of 100 files.","progress":40}"#).await;
+    let (st, _) = prompt(r#"tool:notify {"message":"Copied 40 of 100 files.","progress":40}"#).await;
     assert_eq!(st, 202);
     let ev = ws.until_type("notify").await;
-    assert_eq!(
-        (ev["kind"].as_str(), ev["progress"].as_u64()),
-        (Some("update"), Some(40)),
-        "{ev}"
-    );
+    assert_eq!((ev["kind"].as_str(), ev["progress"].as_u64()), (Some("update"), Some(40)), "{ev}");
     let result = ws.until_type("tool_result").await;
     assert_eq!(result["is_error"], false, "{result}");
     ws.until_status(&["done", "error", "stopped"]).await;
@@ -3047,19 +2777,9 @@ async fn agent_notifications_progress_questions_and_done() {
     // A client connecting now sees it in hello.
     let mut ws2 = h.ws(&sid).await;
     assert_eq!(ws2.next().await["pending_question"]["id"], qid.as_str());
-    let (st, _) = h
-        .post(
-            &format!("/sessions/{sid}/answer"),
-            json!({"question_id": qid, "answer": "  "}),
-        )
-        .await;
+    let (st, _) = h.post(&format!("/sessions/{sid}/answer"), json!({"question_id": qid, "answer": "  "})).await;
     assert_eq!(st, 400);
-    let (st, v) = h
-        .post(
-            &format!("/sessions/{sid}/answer"),
-            json!({"question_id": qid, "answer": "Yes"}),
-        )
-        .await;
+    let (st, v) = h.post(&format!("/sessions/{sid}/answer"), json!({"question_id": qid, "answer": "Yes"})).await;
     assert_eq!((st, v["late"].as_bool()), (200, Some(false)), "{v}");
     let answered = ws.until_type("question_answered").await;
     assert_eq!(answered["answer"], "Yes");
@@ -3067,37 +2787,21 @@ async fn agent_notifications_progress_questions_and_done() {
     assert_eq!(result["content"], "The user answered: Yes", "{result}");
     ws.until_status(&["done", "error", "stopped"]).await;
     // Answering again once nothing waits (and nothing runs) is refused.
-    let (st, _) = h
-        .post(
-            &format!("/sessions/{sid}/answer"),
-            json!({"question_id": qid, "answer": "No"}),
-        )
-        .await;
+    let (st, _) = h.post(&format!("/sessions/{sid}/answer"), json!({"question_id": qid, "answer": "No"})).await;
     assert_eq!(st, 409);
 
     // --- a typed message answers a waiting question ---
     let (st, _) = prompt(r#"tool:notify {"kind":"question","message":"Which folder?"}"#).await;
     assert_eq!(st, 202);
     ws.until_type("question").await;
-    let (st, v) = h
-        .post(
-            &format!("/sessions/{sid}/steer"),
-            json!({"text": "The Photos one"}),
-        )
-        .await;
+    let (st, v) = h.post(&format!("/sessions/{sid}/steer"), json!({"text": "The Photos one"})).await;
     assert_eq!(st, 202, "{v}");
     let result = ws.until_type("tool_result").await;
-    assert_eq!(
-        result["content"], "The user answered: The Photos one",
-        "{result}"
-    );
+    assert_eq!(result["content"], "The user answered: The Photos one", "{result}");
     ws.until_status(&["done", "error", "stopped"]).await;
 
     // --- "done" replaces Relay's own summary ---
-    let (st, _) = prompt(
-        r#"tool:notify {"kind":"done","title":"Backup","message":"Backed up 12 files to D:."}"#,
-    )
-    .await;
+    let (st, _) = prompt(r#"tool:notify {"kind":"done","title":"Backup","message":"Backed up 12 files to D:."}"#).await;
     assert_eq!(st, 202);
     ws.until_status(&["done", "error", "stopped"]).await;
     let mut latest = Value::Null;
@@ -3121,10 +2825,7 @@ async fn agent_notifications_progress_questions_and_done() {
         .filter(|n| n["status"] == "update" || n["status"] == "question")
         .collect();
     assert_eq!(mine.len(), 3, "{all}");
-    assert_eq!(
-        (mine[0]["progress"].as_u64(), mine[0]["summary"].as_str()),
-        (Some(40), Some("Copied 40 of 100 files."))
-    );
+    assert_eq!((mine[0]["progress"].as_u64(), mine[0]["summary"].as_str()), (Some(40), Some("Copied 40 of 100 files.")));
     assert_eq!(mine[1]["replies"], json!(["Yes", "No"]));
     assert_eq!(mine[1]["question_id"], qid.as_str());
     assert_eq!(mine[1]["answer"], "Yes");
@@ -3132,11 +2833,7 @@ async fn agent_notifications_progress_questions_and_done() {
 
     // --- turned off: the tool isn't offered and calls are refused ---
     let (st, _) = h
-        .req(
-            reqwest::Method::PATCH,
-            "/settings",
-            Some(json!({"agent": {"tools": {"notify": false}}})),
-        )
+        .req(reqwest::Method::PATCH, "/settings", Some(json!({"agent": {"tools": {"notify": false}}})))
         .await;
     assert_eq!(st, 200);
     let (st, _) = prompt(r#"tool:notify {"message":"hi"}"#).await;
@@ -3152,29 +2849,15 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
     let dir = h.dir.join("leader");
     std::fs::create_dir_all(&dir).expect("mkdir");
     std::fs::write(dir.join("notes.md"), "# Notes\nSay hi in hello.txt.\n").expect("notes");
-    let (_, v) = h
-        .post("/projects", json!({"path": dir.to_string_lossy()}))
-        .await;
+    let (_, v) = h.post("/projects", json!({"path": dir.to_string_lossy()})).await;
     let pid = v["project"]["id"].as_str().expect("id").to_string();
 
     // Plain chats have no folder, so no leader there.
-    let (st, v) = h
-        .post("/projects/chats/sessions", json!({"kind": "leader"}))
-        .await;
+    let (st, v) = h.post("/projects/chats/sessions", json!({"kind": "leader"})).await;
     assert_eq!(st, 400, "{v}");
-    let (st, v) = h
-        .post(
-            &format!("/projects/{pid}/sessions"),
-            json!({"kind": "boss"}),
-        )
-        .await;
+    let (st, v) = h.post(&format!("/projects/{pid}/sessions"), json!({"kind": "boss"})).await;
     assert_eq!(st, 400, "{v}");
-    let (st, v) = h
-        .post(
-            &format!("/projects/{pid}/sessions"),
-            json!({"kind": "leader"}),
-        )
-        .await;
+    let (st, v) = h.post(&format!("/projects/{pid}/sessions"), json!({"kind": "leader"})).await;
     assert_eq!(st, 201, "{v}");
     assert_eq!(v["session"]["kind"], "leader");
     assert_eq!(v["session"]["title"], "Task leader");
@@ -3198,10 +2881,7 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
     let text = result["content"].as_str().unwrap_or("");
     assert_eq!(result["is_error"], true, "{result}");
     assert!(text.starts_with("Brief rejected"), "{text}");
-    assert!(
-        text.contains("as discussed") && text.contains("done_when"),
-        "{text}"
-    );
+    assert!(text.contains("as discussed") && text.contains("done_when"), "{text}");
     ws.until_status(&["done", "error", "stopped"]).await;
     let d = h.get(&format!("/sessions/{lid}/delegations")).await;
     assert_eq!(d["delegations"].as_array().map(Vec::len), Some(0), "{d}");
@@ -3223,10 +2903,7 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
     let mut seen = Vec::new();
     let finished = loop {
         let ev = ws.until_type("delegation").await;
-        let status = ev["delegation"]["status"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
+        let status = ev["delegation"]["status"].as_str().unwrap_or("").to_string();
         seen.push(status.clone());
         if status == "passed" || status == "failed" || status == "stopped" {
             break ev;
@@ -3250,25 +2927,14 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
     )
     .expect("structured result");
     assert_eq!(out["result"], "passed", "{out}");
-    assert_eq!(
-        out["report"]["changed_files"],
-        json!(["hello.txt"]),
-        "{out}"
-    );
+    assert_eq!(out["report"]["changed_files"], json!(["hello.txt"]), "{out}");
     assert_eq!(out["review"]["verdict"], "pass", "{out}");
     ws.until_status(&["done", "error", "stopped"]).await;
-    assert_eq!(
-        std::fs::read_to_string(dir.join("hello.txt")).expect("written"),
-        "hi"
-    );
+    assert_eq!(std::fs::read_to_string(dir.join("hello.txt")).expect("written"), "hi");
     // Once the leader answered, the passed step's chat was archived (the
     // default), so only the leader is left in the project's list.
     let chats = h.get(&format!("/projects/{pid}/sessions")).await;
-    assert_eq!(
-        chats["sessions"].as_array().map(Vec::len),
-        Some(1),
-        "{chats}"
-    );
+    assert_eq!(chats["sessions"].as_array().map(Vec::len), Some(1), "{chats}");
 
     let d = h.get(&format!("/sessions/{lid}/delegations")).await;
     let list = d["delegations"].as_array().expect("list");
@@ -3285,20 +2951,13 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
         .unwrap_or("")
         .to_string();
     assert!(first.contains("> make hello.txt say hi"), "{first}");
-    assert!(
-        first.contains("### notes.md\n```\n# Notes\nSay hi in hello.txt."),
-        "{first}"
-    );
+    assert!(first.contains("### notes.md\n```\n# Notes\nSay hi in hello.txt."), "{first}");
     let parent = h.get(&format!("/sessions/{wid}/delegations")).await;
     assert_eq!(parent["parent"]["leader_id"], lid.as_str());
     // It ran as a queued task belonging to the leader.
     let q = h.get("/queue").await;
     assert!(
-        q["items"]
-            .as_array()
-            .expect("items")
-            .iter()
-            .any(|i| i["session_id"] == wid.as_str() && i["leader_id"] == lid.as_str()),
+        q["items"].as_array().expect("items").iter().any(|i| i["session_id"] == wid.as_str() && i["leader_id"] == lid.as_str()),
         "{q}"
     );
 
@@ -3315,10 +2974,7 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
     assert_eq!(st, 202);
     let r = ws.until_type("tool_result").await;
     let text = r["content"].as_str().unwrap_or("");
-    assert!(
-        text.contains("step 1 already worked on hello.txt") && text.contains("continue_step"),
-        "{text}"
-    );
+    assert!(text.contains("step 1 already worked on hello.txt") && text.contains("continue_step"), "{text}");
     ws.until_status(&["done", "error", "stopped"]).await;
 
     // With continue_step the same worker chat carries on. Checks that fail
@@ -3328,10 +2984,7 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
     assert_eq!(st, 202);
     let finished = loop {
         let ev = ws.until_type("delegation").await;
-        if matches!(
-            ev["delegation"]["status"].as_str(),
-            Some("passed" | "failed" | "stopped")
-        ) {
+        if matches!(ev["delegation"]["status"].as_str(), Some("passed" | "failed" | "stopped")) {
             break ev;
         }
     };
@@ -3346,32 +2999,16 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
         .and_then(|m| m["content"].as_str())
         .unwrap_or("")
         .to_string();
-    assert!(
-        last.contains("\"result\": \"failed\"") && last.contains("goodbye"),
-        "{last}"
-    );
-    assert!(
-        last.contains("\"step\": 1") && last.contains("\"round\": 2"),
-        "{last}"
-    );
+    assert!(last.contains("\"result\": \"failed\"") && last.contains("goodbye"), "{last}");
+    assert!(last.contains("\"step\": 1") && last.contains("\"round\": 2"), "{last}");
     let d = h.get(&format!("/sessions/{lid}/delegations")).await;
     let list = d["delegations"].as_array().expect("list");
     assert_eq!(list.len(), 2, "{d}");
-    assert_eq!(
-        list[1]["worker_id"],
-        wid.as_str(),
-        "the same worker chat: {d}"
-    );
-    assert_eq!(
-        (list[1]["step"].as_u64(), list[1]["round"].as_u64()),
-        (Some(1), Some(2))
-    );
+    assert_eq!(list[1]["worker_id"], wid.as_str(), "the same worker chat: {d}");
+    assert_eq!((list[1]["step"].as_u64(), list[1]["round"].as_u64()), (Some(1), Some(2)));
     // Each round keeps its own report.
     assert_eq!(list[0]["status"], "passed");
-    assert!(
-        list[0]["report"].is_object() && list[1]["report"].is_object(),
-        "{d}"
-    );
+    assert!(list[0]["report"].is_object() && list[1]["report"].is_object(), "{d}");
     let wmsgs = h.get(&format!("/sessions/{wid}/messages")).await;
     let briefs: Vec<&str> = wmsgs["messages"]
         .as_array()
@@ -3381,29 +3018,17 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
         .filter_map(|m| m["content"].as_str())
         .collect();
     assert_eq!(briefs.len(), 2, "{wmsgs}");
-    assert!(
-        briefs[1].starts_with("# More work on this step"),
-        "{}",
-        briefs[1]
-    );
+    assert!(briefs[1].starts_with("# More work on this step"), "{}", briefs[1]);
     let parent = h.get(&format!("/sessions/{wid}/delegations")).await;
     assert_eq!(parent["parent"]["round"], 2);
     // No third chat: the project has the leader, the worker and nothing else.
     let chats = h.get(&format!("/projects/{pid}/sessions")).await;
-    assert_eq!(
-        chats["sessions"].as_array().map(Vec::len),
-        Some(2),
-        "{chats}"
-    );
+    assert_eq!(chats["sessions"].as_array().map(Vec::len), Some(2), "{chats}");
 
     // Set to delete: a step that passes has its chat deleted once the leader
     // answers. Its rounds stay in the leader's list, without a chat.
     let (st, v) = h
-        .req(
-            reqwest::Method::PATCH,
-            "/settings",
-            Some(json!({"agent": {"finished_workers": "delete"}})),
-        )
+        .req(reqwest::Method::PATCH, "/settings", Some(json!({"agent": {"finished_workers": "delete"}})))
         .await;
     assert_eq!(st, 200, "{v}");
     let passing = json!({
@@ -3418,25 +3043,16 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
     assert_eq!(st, 202);
     let finished = loop {
         let ev = ws.until_type("delegation").await;
-        if matches!(
-            ev["delegation"]["status"].as_str(),
-            Some("passed" | "failed" | "stopped")
-        ) {
+        if matches!(ev["delegation"]["status"].as_str(), Some("passed" | "failed" | "stopped")) {
             break ev;
         }
     };
     assert_eq!(finished["delegation"]["status"], "passed", "{finished}");
     ws.until_status(&["done", "error", "stopped"]).await;
-    let (st, _) = h
-        .req(reqwest::Method::GET, &format!("/sessions/{wid}"), None)
-        .await;
+    let (st, _) = h.req(reqwest::Method::GET, &format!("/sessions/{wid}"), None).await;
     assert_eq!(st, 404, "the worker chat is deleted");
     let chats = h.get(&format!("/projects/{pid}/sessions")).await;
-    assert_eq!(
-        chats["sessions"].as_array().map(Vec::len),
-        Some(1),
-        "{chats}"
-    );
+    assert_eq!(chats["sessions"].as_array().map(Vec::len), Some(1), "{chats}");
     let d = h.get(&format!("/sessions/{lid}/delegations")).await;
     let list = d["delegations"].as_array().expect("list");
     assert_eq!(list.len(), 3, "{d}");
@@ -3446,34 +3062,23 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
     assert_eq!(st, 202);
     loop {
         let ev = ws.until_type("delegation").await;
-        if matches!(
-            ev["delegation"]["status"].as_str(),
-            Some("passed" | "failed" | "stopped")
-        ) {
+        if matches!(ev["delegation"]["status"].as_str(), Some("passed" | "failed" | "stopped")) {
             break;
         }
     }
     ws.until_status(&["done", "error", "stopped"]).await;
     let d = h.get(&format!("/sessions/{lid}/delegations")).await;
-    let fresh = d["delegations"][3]["worker_id"]
-        .as_str()
-        .expect("worker")
-        .to_string();
+    let fresh = d["delegations"][3]["worker_id"].as_str().expect("worker").to_string();
     assert_ne!(fresh, wid);
     assert_eq!(d["delegations"][3]["status"], "passed", "{d}");
 
     // Only leaders delegate, and report only works in a worker chat.
-    let (_, v) = h
-        .post(&format!("/projects/{pid}/sessions"), json!({}))
-        .await;
+    let (_, v) = h.post(&format!("/projects/{pid}/sessions"), json!({})).await;
     let plain = v["session"]["id"].as_str().expect("id").to_string();
     let mut pws = h.ws(&plain).await;
     assert_eq!(pws.next().await["type"], "hello");
     let (st, _) = h
-        .post(
-            &format!("/sessions/{plain}/prompt"),
-            json!({"content": format!("tool:delegate {brief}")}),
-        )
+        .post(&format!("/sessions/{plain}/prompt"), json!({"content": format!("tool:delegate {brief}")}))
         .await;
     assert_eq!(st, 202);
     let r = pws.until_type("tool_result").await;
@@ -3500,81 +3105,37 @@ async fn a_model_repeating_itself_is_stopped_and_asked_to_wrap_up() {
     // The same call with the same result: run twice, then held back, and
     // after a few of those the run is wound up with an answer.
     let (st, _) = h
-        .post(
-            &format!("/sessions/{sid}/prompt"),
-            json!({"content": "loop: look around"}),
-        )
+        .post(&format!("/sessions/{sid}/prompt"), json!({"content": "loop: look around"}))
         .await;
     assert_eq!(st, 202);
     let events = ws.until_status(&["done", "error", "stopped"]).await;
-    assert_eq!(
-        events.last().expect("status")["status"],
-        "done",
-        "{events:?}"
-    );
-    let results: Vec<&Value> = events
-        .iter()
-        .filter(|e| e["type"] == "tool_result")
-        .collect();
+    assert_eq!(events.last().expect("status")["status"], "done", "{events:?}");
+    let results: Vec<&Value> = events.iter().filter(|e| e["type"] == "tool_result").collect();
     let held = results
         .iter()
-        .filter(|e| {
-            e["content"]
-                .as_str()
-                .is_some_and(|c| c.starts_with("not run"))
-        })
+        .filter(|e| e["content"].as_str().is_some_and(|c| c.starts_with("not run")))
         .count();
     assert_eq!(results.len() - held, 2, "{results:?}");
     assert!(held >= 4, "{results:?}");
-    assert!(
-        results[1]["content"]
-            .as_str()
-            .unwrap_or("")
-            .contains("same result")
-    );
-    let fin = events
-        .iter()
-        .rev()
-        .find(|e| e["type"] == "final")
-        .expect("final");
+    assert!(results[1]["content"].as_str().unwrap_or("").contains("same result"));
+    let fin = events.iter().rev().find(|e| e["type"] == "final").expect("final");
     let text = fin["content"].as_str().unwrap_or("");
     assert!(text.contains("Wrapped up"), "{text}");
     assert!(text.contains("repeating the same tool calls"), "{text}");
 
     // The step limit winds a run up the same way instead of ending in an error.
     let (st, _) = h
-        .req(
-            reqwest::Method::PATCH,
-            "/settings",
-            Some(json!({"agent": {"max_steps": 2}})),
-        )
+        .req(reqwest::Method::PATCH, "/settings", Some(json!({"agent": {"max_steps": 2}})))
         .await;
     assert_eq!(st, 200);
     let (st, _) = h
-        .post(
-            &format!("/sessions/{sid}/prompt"),
-            json!({"content": "loop: once more"}),
-        )
+        .post(&format!("/sessions/{sid}/prompt"), json!({"content": "loop: once more"}))
         .await;
     assert_eq!(st, 202);
     let events = ws.until_status(&["done", "error", "stopped"]).await;
-    assert_eq!(
-        events.last().expect("status")["status"],
-        "done",
-        "{events:?}"
-    );
-    let fin = events
-        .iter()
-        .rev()
-        .find(|e| e["type"] == "final")
-        .expect("final");
-    assert!(
-        fin["content"]
-            .as_str()
-            .unwrap_or("")
-            .contains("limit of 2 steps"),
-        "{fin}"
-    );
+    assert_eq!(events.last().expect("status")["status"], "done", "{events:?}");
+    let fin = events.iter().rev().find(|e| e["type"] == "final").expect("final");
+    assert!(fin["content"].as_str().unwrap_or("").contains("limit of 2 steps"), "{fin}");
 }
 
 #[tokio::test]
@@ -3585,9 +3146,7 @@ async fn projects_take_extra_folders_and_files() {
     std::fs::create_dir_all(proj.join("inner")).expect("mkdir");
     std::fs::create_dir_all(&docs).expect("mkdir");
     std::fs::write(h.dir.join("notes.txt"), "n").expect("write");
-    let (s, v) = h
-        .post("/projects", json!({"path": proj.to_string_lossy()}))
-        .await;
+    let (s, v) = h.post("/projects", json!({"path": proj.to_string_lossy()})).await;
     assert_eq!(s, 201, "{v}");
     let id = v["project"]["id"].as_str().expect("id").to_string();
     let url = format!("/projects/{id}");
@@ -3610,29 +3169,18 @@ async fn projects_take_extra_folders_and_files() {
     ]}))
     .await;
     assert_eq!(s, 200, "{v}");
-    let extras = v["project"]["extra_paths"]
-        .as_array()
-        .expect("extras")
-        .clone();
+    let extras = v["project"]["extra_paths"].as_array().expect("extras").clone();
     assert_eq!(extras.len(), 2, "duplicates are dropped: {v}");
     assert_eq!(extras[0]["kind"], "folder");
     assert_eq!(extras[0]["write"], true);
     assert_eq!(extras[1]["kind"], "file");
-    assert_eq!(
-        h.get(&format!("/projects/{id}")).await["project"]["extra_paths"],
-        json!(extras)
-    );
+    assert_eq!(h.get(&format!("/projects/{id}")).await["project"]["extra_paths"], json!(extras));
 
     // The agent is told about them.
     let project: relay::db::Project =
-        serde_json::from_value(h.get(&format!("/projects/{id}")).await["project"].clone())
-            .expect("project");
-    let prompt =
-        relay::agent::build_system_prompt(&h.dir.join("none.md"), &project, &proj, &[]).await;
-    assert!(
-        prompt.contains("(folder, with every file and sub-folder inside it, can read and change)"),
-        "{prompt}"
-    );
+        serde_json::from_value(h.get(&format!("/projects/{id}")).await["project"].clone()).expect("project");
+    let prompt = relay::agent::build_system_prompt(&h.dir.join("none.md"), &project, &proj, &[]).await;
+    assert!(prompt.contains("(folder, with every file and sub-folder inside it, can read and change)"), "{prompt}");
     assert!(prompt.contains("(file, read only)"), "{prompt}");
 
     // Files in an added folder can be downloaded like project files.
@@ -3640,10 +3188,7 @@ async fn projects_take_extra_folders_and_files() {
     let (s, _) = h
         .req(
             reqwest::Method::GET,
-            &format!(
-                "/projects/{id}/download?path={}",
-                docs.join("d.txt").to_string_lossy()
-            ),
+            &format!("/projects/{id}/download?path={}", docs.join("d.txt").to_string_lossy()),
             None,
         )
         .await;
@@ -3651,11 +3196,7 @@ async fn projects_take_extra_folders_and_files() {
 
     // Plain chats have no folder to add to; an empty list clears them.
     let (s, _) = h
-        .req(
-            reqwest::Method::PATCH,
-            "/projects/chats",
-            Some(json!({"extra_paths": []})),
-        )
+        .req(reqwest::Method::PATCH, "/projects/chats", Some(json!({"extra_paths": []})))
         .await;
     assert_eq!(s, 400);
     let (s, v) = patch(json!({"extra_paths": []})).await;

@@ -1,9 +1,9 @@
 //! Relay: a personal coding-agent server backed by llama.cpp's llama-server.
 
 pub mod agent;
-pub mod api;
 pub mod approvals;
 pub mod catalog;
+pub mod api;
 pub mod config;
 pub mod db;
 pub mod device;
@@ -18,9 +18,9 @@ pub mod link;
 pub mod mcp;
 pub mod migrate;
 pub mod mockup;
+pub mod notify;
 pub mod model_manager;
 pub mod model_updates;
-pub mod notify;
 pub mod process_guard;
 pub mod push;
 pub mod setup;

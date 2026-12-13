@@ -199,27 +199,15 @@ pub fn guess_category(path: &str) -> &'static str {
     } else if has("vae") || name.starts_with("ae.") || has("taesd") || name.starts_with("tae") {
         "vae"
     } else if has("text_encoder")
-        || [
-            "qwen", "t5", "clip", "llm", "mistral", "gemma", "llama", "umt5", "byt5",
-        ]
-        .iter()
-        .any(|w| name.contains(w))
+        || ["qwen", "t5", "clip", "llm", "mistral", "gemma", "llama", "umt5", "byt5"]
+            .iter()
+            .any(|w| name.contains(w))
     {
         "text_encoders"
     } else if has("checkpoint")
-        || [
-            "sd_xl",
-            "sdxl",
-            "sd15",
-            "sd_1",
-            "v1-5",
-            "sd-v1",
-            "sd2",
-            "pony",
-            "illustrious",
-        ]
-        .iter()
-        .any(|w| name.contains(w))
+        || ["sd_xl", "sdxl", "sd15", "sd_1", "v1-5", "sd-v1", "sd2", "pony", "illustrious"]
+            .iter()
+            .any(|w| name.contains(w))
     {
         "checkpoints"
     } else {
@@ -336,28 +324,21 @@ async fn list_starters(State(s): State<AppState>) -> ApiResult<Json<Value>> {
                 .iter()
                 .filter(|d| d.group.as_deref() == Some(g.as_str()))
                 .collect();
-            let primary = files
-                .iter()
-                .find(|f| f.slot == "diffusion_model" || f.slot == "model");
+            let primary = files.iter().find(|f| f.slot == "diffusion_model" || f.slot == "model");
             StarterView {
                 id: st.id,
                 recipe: st.recipe,
                 name: st.name,
                 blurb: st.blurb,
                 edit: st.edit,
-                big: files
-                    .iter()
-                    .zip(st.big)
-                    .all(|(a, b)| a.name == file_name(b.path)),
+                big: files.iter().zip(st.big).all(|(a, b)| a.name == file_name(b.path)),
                 total_bytes: files.iter().map(|f| f.size_bytes).sum(),
                 missing_bytes: files.iter().filter(|f| !f.have).map(|f| f.size_bytes).sum(),
                 set_up: saved.iter().any(|m| {
                     m.recipe == st.recipe
                         && primary.is_some_and(|p| {
                             m.files.get(p.slot).is_some_and(|id| {
-                                id.replace('\\', "/")
-                                    .to_lowercase()
-                                    .ends_with(&p.name.to_lowercase())
+                                id.replace('\\', "/").to_lowercase().ends_with(&p.name.to_lowercase())
                             })
                         })
                 }),
@@ -408,11 +389,7 @@ async fn download_starter(
             .find(|e| e.get("path").and_then(Value::as_str) == Some(f.path))
             .map(hub::entry_size)
             .ok_or_else(|| {
-                ApiError::BadRequest(format!(
-                    "{} is no longer in {} on Hugging Face",
-                    file_name(f.path),
-                    f.repo
-                ))
+                ApiError::BadRequest(format!("{} is no longer in {} on Hugging Face", file_name(f.path), f.repo))
             })?;
         match s.downloads.start_files(
             f.repo,
@@ -422,8 +399,7 @@ async fn download_starter(
             Some(g.clone()),
         ) {
             Ok(d) => {
-                s.model_updates
-                    .remember(f.repo, &[f.path.to_string()], &tree);
+                s.model_updates.remember(f.repo, &[f.path.to_string()], &tree);
                 started.push(d)
             }
             // Already on its way (a second tap).
@@ -462,10 +438,7 @@ async fn set_up_when_done(
     // Every file there? (The others may still be coming from an earlier tap.)
     let own = own_dir(s);
     for _ in 0..3600 {
-        if files
-            .iter()
-            .all(|f| dest(&own, f.category, f.path).is_file())
-        {
+        if files.iter().all(|f| dest(&own, f.category, f.path).is_file()) {
             break;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -524,14 +497,9 @@ struct FilesQuery {
     repo: String,
 }
 
-async fn repo_files(
-    State(s): State<AppState>,
-    Query(q): Query<FilesQuery>,
-) -> ApiResult<Json<Value>> {
+async fn repo_files(State(s): State<AppState>, Query(q): Query<FilesQuery>) -> ApiResult<Json<Value>> {
     if !hub::valid_repo(&q.repo) {
-        return Err(ApiError::BadRequest(
-            "not a Hugging Face repository name".into(),
-        ));
+        return Err(ApiError::BadRequest("not a Hugging Face repository name".into()));
     }
     let tree = hub::tree(&q.repo)
         .await
@@ -551,9 +519,7 @@ async fn repo_files(
             })
         })
         .collect();
-    Ok(Json(
-        json!({ "repo": q.repo, "files": files, "categories": MODEL_CATEGORIES }),
-    ))
+    Ok(Json(json!({ "repo": q.repo, "files": files, "categories": MODEL_CATEGORIES })))
 }
 
 #[derive(Deserialize)]
@@ -568,15 +534,10 @@ async fn download_file(
     JsonBody(b): JsonBody<FileBody>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     if !hub::valid_repo(&b.repo) || !hub::valid_path(&b.file) {
-        return Err(ApiError::BadRequest(
-            "invalid repository or file name".into(),
-        ));
+        return Err(ApiError::BadRequest("invalid repository or file name".into()));
     }
     if !MODEL_CATEGORIES.contains(&b.category.as_str()) {
-        return Err(ApiError::BadRequest(format!(
-            "{} isn't a model folder",
-            b.category
-        )));
+        return Err(ApiError::BadRequest(format!("{} isn't a model folder", b.category)));
     }
     let tree = hub::tree(&b.repo)
         .await
@@ -587,25 +548,15 @@ async fn download_file(
         .ok_or(ApiError::NotFound("model file"))?;
     let to = dest(&own_dir(&s), &b.category, &path);
     if to.is_file() {
-        return Err(ApiError::Conflict(format!(
-            "{} is already downloaded",
-            file_name(&path)
-        )));
+        return Err(ApiError::Conflict(format!("{} is already downloaded", file_name(&path))));
     }
     let d = s
         .downloads
-        .start_files(
-            &b.repo,
-            file_name(&path),
-            vec![(path.clone(), to)],
-            size,
-            Some(FILE_GROUP.into()),
-        )
+        .start_files(&b.repo, file_name(&path), vec![(path.clone(), to)], size, Some(FILE_GROUP.into()))
         .map_err(|e| ApiError::Conflict(format!("{e:#}")))?;
     let id = format!("{}/{}", b.category, file_name(&path));
     s.model_updates.remember_image_origin(&id, &b.repo, &path);
-    s.model_updates
-        .remember(&b.repo, std::slice::from_ref(&path), &tree);
+    s.model_updates.remember(&b.repo, std::slice::from_ref(&path), &tree);
     Ok((StatusCode::ACCEPTED, Json(json!({ "download": d }))))
 }
 
@@ -636,30 +587,18 @@ mod tests {
         assert_eq!(z.files_for(0, None)[0].path, "z_image_turbo-Q4_K.gguf");
         assert_eq!(z.files_for(8_192, None)[0].path, "z_image_turbo-Q4_K.gguf");
         assert_eq!(z.files_for(24_576, None)[0].path, "z_image_turbo-Q8_0.gguf");
-        assert_eq!(
-            z.files_for(24_576, Some(false))[0].path,
-            "z_image_turbo-Q4_K.gguf"
-        );
+        assert_eq!(z.files_for(24_576, Some(false))[0].path, "z_image_turbo-Q4_K.gguf");
     }
 
     #[test]
     fn guesses_folders() {
         assert_eq!(guess_category("split_files/vae/ae.safetensors"), "vae");
         assert_eq!(guess_category("sdxl_vae.safetensors"), "vae");
-        assert_eq!(
-            guess_category("split_files/loras/x_lora_bf16.safetensors"),
-            "loras"
-        );
-        assert_eq!(
-            guess_category("split_files/text_encoders/qwen_3_4b.safetensors"),
-            "text_encoders"
-        );
+        assert_eq!(guess_category("split_files/loras/x_lora_bf16.safetensors"), "loras");
+        assert_eq!(guess_category("split_files/text_encoders/qwen_3_4b.safetensors"), "text_encoders");
         assert_eq!(guess_category("t5xxl_fp16.safetensors"), "text_encoders");
         assert_eq!(guess_category("sd_xl_base_1.0.safetensors"), "checkpoints");
-        assert_eq!(
-            guess_category("flux1-schnell-Q4_0.gguf"),
-            "diffusion_models"
-        );
+        assert_eq!(guess_category("flux1-schnell-Q4_0.gguf"), "diffusion_models");
     }
 
     #[test]
@@ -674,10 +613,7 @@ mod tests {
         let files = model_files(tree.as_array().unwrap());
         assert_eq!(
             files,
-            vec![
-                ("a-Q4_K.gguf".to_string(), 500),
-                ("vae/ae.safetensors".to_string(), 7)
-            ]
+            vec![("a-Q4_K.gguf".to_string(), 500), ("vae/ae.safetensors".to_string(), 7)]
         );
     }
 
@@ -689,21 +625,11 @@ mod tests {
             category: cat.into(),
         };
         let files = vec![
-            f(
-                "r0/vae/ae.safetensors",
-                "C:\\Relay\\image-models\\vae\\ae.safetensors",
-                "vae",
-            ),
+            f("r0/vae/ae.safetensors", "C:\\Relay\\image-models\\vae\\ae.safetensors", "vae"),
             f("diffusion_models/z.gguf", "z.gguf", "diffusion_models"),
         ];
-        assert_eq!(
-            find_file(&files, "vae", "ae.safetensors").unwrap().id,
-            "r0/vae/ae.safetensors"
-        );
-        assert_eq!(
-            find_file(&files, "diffusion_models", "z.gguf").unwrap().id,
-            "diffusion_models/z.gguf"
-        );
+        assert_eq!(find_file(&files, "vae", "ae.safetensors").unwrap().id, "r0/vae/ae.safetensors");
+        assert_eq!(find_file(&files, "diffusion_models", "z.gguf").unwrap().id, "diffusion_models/z.gguf");
         assert!(find_file(&files, "text_encoders", "z.gguf").is_none());
         assert!(find_file(&files, "vae", "e.safetensors").is_none());
     }

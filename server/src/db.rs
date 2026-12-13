@@ -456,16 +456,8 @@ pub fn update_project(
 }
 
 /// Replaces the extra folders and files a project's chats can reach.
-pub fn set_project_extra_paths(
-    c: &Connection,
-    id: &str,
-    paths: &[ExtraPath],
-) -> Result<Option<Project>> {
-    let json = if paths.is_empty() {
-        None
-    } else {
-        Some(serde_json::to_string(paths)?)
-    };
+pub fn set_project_extra_paths(c: &Connection, id: &str, paths: &[ExtraPath]) -> Result<Option<Project>> {
+    let json = if paths.is_empty() { None } else { Some(serde_json::to_string(paths)?) };
     c.execute(
         "UPDATE projects SET extra_paths = ?1 WHERE id = ?2 AND id != ?3",
         params![json, id, CHATS_PROJECT_ID],
@@ -488,7 +480,8 @@ pub fn delete_project(c: &Connection, id: &str) -> Result<bool> {
 
 // ---------- sessions ----------
 
-const SESSION_COLS: &str = "id, project_id, title, status, error, created_at, updated_at, model, auto_title, archived, kind";
+const SESSION_COLS: &str =
+    "id, project_id, title, status, error, created_at, updated_at, model, auto_title, archived, kind";
 
 fn session_row(r: &Row) -> rusqlite::Result<Session> {
     Ok(Session {

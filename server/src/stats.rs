@@ -29,15 +29,8 @@ pub struct ModelSpeed {
 pub struct Speeds(Mutex<BTreeMap<String, ModelSpeed>>);
 
 impl Speeds {
-    pub fn record(
-        &self,
-        model: &str,
-        tokens: u64,
-        tokens_per_sec: f64,
-        prompt_per_sec: Option<f64>,
-    ) {
-        if model.is_empty() || tokens == 0 || !(tokens_per_sec.is_finite() && tokens_per_sec > 0.0)
-        {
+    pub fn record(&self, model: &str, tokens: u64, tokens_per_sec: f64, prompt_per_sec: Option<f64>) {
+        if model.is_empty() || tokens == 0 || !(tokens_per_sec.is_finite() && tokens_per_sec > 0.0) {
             return;
         }
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());

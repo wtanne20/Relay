@@ -160,10 +160,7 @@ mod tests {
         // "planet" is not "plan", "classic" is not "class".
         assert_eq!(classify(&ask("how far is the planet mars")).0, Route::Quick);
         assert_eq!(classify(&ask("best classic movies?")).0, Route::Quick);
-        assert_eq!(
-            classify(&ask("help me with planning a trip")).0,
-            Route::Heavy
-        );
+        assert_eq!(classify(&ask("help me with planning a trip")).0, Route::Heavy);
     }
 
     #[test]

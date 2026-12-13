@@ -65,31 +65,16 @@ pub struct NotifyArgs {
 /// Reads and tidies the tool's arguments. Quick replies make it a
 /// question whatever `kind` says.
 pub fn parse(arguments: &str) -> Result<NotifyArgs> {
-    let v: Value = serde_json::from_str(if arguments.trim().is_empty() {
-        "{}"
-    } else {
-        arguments
-    })
-    .map_err(|e| anyhow::anyhow!("arguments are not valid JSON ({e})"))?;
-    let message = clip(
-        v.get("message").and_then(Value::as_str).unwrap_or(""),
-        MAX_MESSAGE_CHARS,
-    );
+    let v: Value = serde_json::from_str(if arguments.trim().is_empty() { "{}" } else { arguments })
+        .map_err(|e| anyhow::anyhow!("arguments are not valid JSON ({e})"))?;
+    let message = clip(v.get("message").and_then(Value::as_str).unwrap_or(""), MAX_MESSAGE_CHARS);
     if message.is_empty() {
         bail!("'message' is required: one or two short sentences for the notification");
     }
-    let title = Some(clip(
-        v.get("title").and_then(Value::as_str).unwrap_or(""),
-        MAX_TITLE_CHARS,
-    ))
-    .filter(|t| !t.is_empty());
+    let title = Some(clip(v.get("title").and_then(Value::as_str).unwrap_or(""), MAX_TITLE_CHARS))
+        .filter(|t| !t.is_empty());
     let mut replies: Vec<String> = Vec::new();
-    for r in v
-        .get("replies")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for r in v.get("replies").and_then(Value::as_array).into_iter().flatten() {
         let r = clip(r.as_str().unwrap_or(""), MAX_REPLY_CHARS);
         if !r.is_empty() && !replies.iter().any(|x| x.eq_ignore_ascii_case(&r)) {
             replies.push(r);
@@ -224,10 +209,8 @@ mod tests {
 
     #[test]
     fn replies_make_a_question() {
-        let a = parse(
-            r#"{"message":"Delete the 3 old backups?","replies":["Yes","No","yes"],"progress":5}"#,
-        )
-        .expect("parse");
+        let a = parse(r#"{"message":"Delete the 3 old backups?","replies":["Yes","No","yes"],"progress":5}"#)
+            .expect("parse");
         assert_eq!(a.kind, Kind::Question);
         assert_eq!(a.replies, vec!["Yes", "No"]);
         assert_eq!(a.progress, None);
@@ -239,16 +222,11 @@ mod tests {
         assert!(parse(r#"{"message":"  "}"#).is_err());
         assert!(parse(r#"{"message":"x","replies":["a","b","c","d"]}"#).is_err());
         assert!(parse(r#"{"message":"x","kind":"shout"}"#).is_err());
-        let a = parse(r#"{"message":"x","kind":"question","wait_minutes":100000,"progress":250}"#)
-            .expect("parse");
+        let a = parse(r#"{"message":"x","kind":"question","wait_minutes":100000,"progress":250}"#).expect("parse");
         assert_eq!(a.wait, Duration::from_secs(MAX_WAIT_MINUTES * 60));
         let a = parse(r#"{"message":"x","progress":250}"#).expect("parse");
         assert_eq!(a.progress, Some(100));
-        let long = format!(
-            r#"{{"message":"{}","title":"{}"}}"#,
-            "word ".repeat(100),
-            "t ".repeat(50)
-        );
+        let long = format!(r#"{{"message":"{}","title":"{}"}}"#, "word ".repeat(100), "t ".repeat(50));
         let a = parse(&long).expect("parse");
         assert!(a.message.chars().count() <= MAX_MESSAGE_CHARS && a.message.ends_with('…'));
         assert!(a.title.expect("title").chars().count() <= MAX_TITLE_CHARS);
@@ -256,8 +234,7 @@ mod tests {
 
     #[test]
     fn done() {
-        let a = parse(r#"{"kind":"done","title":"Backup","message":"Backed up 12 files."}"#)
-            .expect("parse");
+        let a = parse(r#"{"kind":"done","title":"Backup","message":"Backed up 12 files."}"#).expect("parse");
         assert_eq!(a.kind, Kind::Done);
         assert_eq!(a.title.as_deref(), Some("Backup"));
         assert_eq!(a.kind.status(), "done");

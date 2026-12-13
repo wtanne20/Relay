@@ -123,9 +123,7 @@ pub fn ensure_schema(c: &Connection) -> Result<()> {
 /// Characters that chain, pipe, redirect or substitute in sh and PowerShell.
 /// A command containing any of them is never covered by a rule: "git status"
 /// must not also allow "git status; rm -rf ~".
-const SHELL_META: &[char] = &[
-    ';', '&', '|', '`', '$', '<', '>', '(', ')', '{', '}', '\n', '\r',
-];
+const SHELL_META: &[char] = &[';', '&', '|', '`', '$', '<', '>', '(', ')', '{', '}', '\n', '\r'];
 
 fn plain_command(cmd: &str) -> bool {
     !cmd.contains(SHELL_META)
@@ -205,10 +203,7 @@ pub fn covers(kind: RuleKind, pattern: &str, call: &ToolCall, project: &Project)
             };
             let want = words(pattern);
             let have = words(&cmd);
-            plain_command(&cmd)
-                && !want.is_empty()
-                && have.len() >= want.len()
-                && have[..want.len()] == want[..]
+            plain_command(&cmd) && !want.is_empty() && have.len() >= want.len() && have[..want.len()] == want[..]
         }
         RuleKind::Files => {
             let Some(path) = arg(call, "path") else {
@@ -251,36 +246,9 @@ fn has_subcommands(program: &str) -> bool {
     let p = p.strip_suffix(".exe").unwrap_or(&p);
     matches!(
         p,
-        "git"
-            | "cargo"
-            | "npm"
-            | "pnpm"
-            | "yarn"
-            | "bun"
-            | "npx"
-            | "go"
-            | "dotnet"
-            | "docker"
-            | "kubectl"
-            | "make"
-            | "gradle"
-            | "gradlew"
-            | "./gradlew"
-            | "mvn"
-            | "pip"
-            | "pip3"
-            | "uv"
-            | "poetry"
-            | "rustup"
-            | "winget"
-            | "brew"
-            | "apt"
-            | "flutter"
-            | "dart"
-            | "deno"
-            | "swift"
-            | "gh"
-            | "terraform"
+        "git" | "cargo" | "npm" | "pnpm" | "yarn" | "bun" | "npx" | "go" | "dotnet" | "docker" | "kubectl"
+            | "make" | "gradle" | "gradlew" | "./gradlew" | "mvn" | "pip" | "pip3" | "uv" | "poetry" | "rustup"
+            | "winget" | "brew" | "apt" | "flutter" | "dart" | "deno" | "swift" | "gh" | "terraform"
     )
 }
 
@@ -301,9 +269,7 @@ pub fn suggest(call: &ToolCall, project: &Project) -> Option<RuleDraft> {
                 Some(sub)
                     if has_subcommands(first)
                         && !sub.starts_with('-')
-                        && sub
-                            .chars()
-                            .all(|c| c.is_alphanumeric() || c == '-' || c == ':' || c == '_') =>
+                        && sub.chars().all(|c| c.is_alphanumeric() || c == '-' || c == ':' || c == '_') =>
                 {
                     format!("{first} {sub}")
                 }
@@ -329,11 +295,7 @@ pub fn suggest(call: &ToolCall, project: &Project) -> Option<RuleDraft> {
                 } else {
                     format!("Changes to files in {folder}/")
                 },
-                pattern: if folder.is_empty() {
-                    ".".into()
-                } else {
-                    folder
-                },
+                pattern: if folder.is_empty() { ".".into() } else { folder },
                 kind,
                 project_id,
             })
@@ -403,9 +365,7 @@ pub fn clean(draft: &RuleDraft) -> Result<RuleDraft> {
                 || (name.ends_with(crate::mcp::SEPARATOR)
                     && crate::mcp::valid_name(name.trim_end_matches('_')));
             if !ok || pattern.chars().any(|c| c.is_whitespace()) {
-                bail!(
-                    "an MCP rule is a tool name like github__create_issue, or github__* for all of a server's tools"
-                );
+                bail!("an MCP rule is a tool name like github__create_issue, or github__* for all of a server's tools");
             }
         }
     }
@@ -417,8 +377,7 @@ pub fn clean(draft: &RuleDraft) -> Result<RuleDraft> {
 
 // ---------- rules in the database ----------
 
-const RULE_COLS: &str =
-    "r.id, r.kind, r.pattern, r.project_id, p.name, r.created_at, r.uses, r.last_used_at";
+const RULE_COLS: &str = "r.id, r.kind, r.pattern, r.project_id, p.name, r.created_at, r.uses, r.last_used_at";
 
 fn rule_row(r: &Row) -> rusqlite::Result<Rule> {
     let kind: String = r.get(1)?;
@@ -438,9 +397,7 @@ pub fn list_rules(c: &Connection) -> Result<Vec<Rule>> {
     let mut st = c.prepare(&format!(
         "SELECT {RULE_COLS} FROM approval_rules r LEFT JOIN projects p ON p.id = r.project_id ORDER BY r.id DESC"
     ))?;
-    let rows = st
-        .query_map([], rule_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = st.query_map([], rule_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
@@ -652,25 +609,22 @@ pub fn list_audit(c: &Connection, q: &AuditQuery) -> Result<(Vec<AuditEntry>, bo
     sql.push_str(&format!(" ORDER BY a.id DESC LIMIT ?{}", args.len()));
     let mut st = c.prepare(&sql)?;
     let mut rows = st
-        .query_map(
-            rusqlite::params_from_iter(args.iter().map(|b| b.as_ref())),
-            |r| {
-                Ok(AuditEntry {
-                    id: r.get(0)?,
-                    at: r.get(1)?,
-                    project_id: r.get(2)?,
-                    project_name: r.get(3)?,
-                    session_id: r.get(4)?,
-                    session_title: r.get(5)?,
-                    tool: r.get(6)?,
-                    detail: r.get(7)?,
-                    decision: r.get(8)?,
-                    rule_id: r.get(9)?,
-                    is_error: r.get(10)?,
-                    session_exists: r.get(11)?,
-                })
-            },
-        )?
+        .query_map(rusqlite::params_from_iter(args.iter().map(|b| b.as_ref())), |r| {
+            Ok(AuditEntry {
+                id: r.get(0)?,
+                at: r.get(1)?,
+                project_id: r.get(2)?,
+                project_name: r.get(3)?,
+                session_id: r.get(4)?,
+                session_title: r.get(5)?,
+                tool: r.get(6)?,
+                detail: r.get(7)?,
+                decision: r.get(8)?,
+                rule_id: r.get(9)?,
+                is_error: r.get(10)?,
+                session_exists: r.get(11)?,
+            })
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let more = rows.len() > limit;
     rows.truncate(limit);
@@ -712,55 +666,15 @@ mod tests {
     fn command_rules_match_whole_words_and_refuse_chains() {
         let p = project("C:\\code\\app");
         let k = RuleKind::Command;
-        assert!(covers(
-            k,
-            "git status",
-            &call("run_command", json!({"command": "git status"})),
-            &p
-        ));
-        assert!(covers(
-            k,
-            "git status",
-            &call("run_command", json!({"command": "git  status -s"})),
-            &p
-        ));
-        assert!(!covers(
-            k,
-            "git status",
-            &call("run_command", json!({"command": "git statusx"})),
-            &p
-        ));
-        assert!(!covers(
-            k,
-            "git status",
-            &call("run_command", json!({"command": "git push"})),
-            &p
-        ));
-        for bad in [
-            "git status; rm -rf ~",
-            "git status && del x",
-            "git status | sh",
-            "git status $(whoami)",
-            "git status > f",
-            "git status\nrm x",
-        ] {
-            assert!(
-                !covers(
-                    k,
-                    "git status",
-                    &call("run_command", json!({"command": bad})),
-                    &p
-                ),
-                "{bad}"
-            );
+        assert!(covers(k, "git status", &call("run_command", json!({"command": "git status"})), &p));
+        assert!(covers(k, "git status", &call("run_command", json!({"command": "git  status -s"})), &p));
+        assert!(!covers(k, "git status", &call("run_command", json!({"command": "git statusx"})), &p));
+        assert!(!covers(k, "git status", &call("run_command", json!({"command": "git push"})), &p));
+        for bad in ["git status; rm -rf ~", "git status && del x", "git status | sh", "git status $(whoami)", "git status > f", "git status\nrm x"] {
+            assert!(!covers(k, "git status", &call("run_command", json!({"command": bad})), &p), "{bad}");
         }
         // A command rule never covers another tool.
-        assert!(!covers(
-            k,
-            "git",
-            &call("write_file", json!({"path": "git"})),
-            &p
-        ));
+        assert!(!covers(k, "git", &call("write_file", json!({"path": "git"})), &p));
     }
 
     #[test]
@@ -777,18 +691,8 @@ mod tests {
         assert!(!covers(k, "src", &w("src/../secrets.txt"), &p));
         assert!(!covers(k, "src", &w("C:\\other\\src\\x.rs"), &p));
         assert!(covers(k, ".", &w("README.md"), &p));
-        assert!(covers(
-            k,
-            "src",
-            &call("edit_file", json!({"path": "src/a.rs"})),
-            &p
-        ));
-        assert!(!covers(
-            k,
-            "src",
-            &call("read_file", json!({"path": "src/a.rs"})),
-            &p
-        ));
+        assert!(covers(k, "src", &call("edit_file", json!({"path": "src/a.rs"})), &p));
+        assert!(!covers(k, "src", &call("read_file", json!({"path": "src/a.rs"})), &p));
     }
 
     #[test]
@@ -797,30 +701,10 @@ mod tests {
         let k = RuleKind::Web;
         let f = |u: &str| call("fetch_url", json!({"url": u}));
         assert!(covers(k, "docs.rs", &f("https://docs.rs/serde"), &p));
-        assert!(covers(
-            k,
-            "rust-lang.org",
-            &f("https://www.rust-lang.org/learn"),
-            &p
-        ));
-        assert!(covers(
-            k,
-            "rust-lang.org",
-            &f("https://doc.rust-lang.org/std"),
-            &p
-        ));
-        assert!(!covers(
-            k,
-            "rust-lang.org",
-            &f("https://evilrust-lang.org"),
-            &p
-        ));
-        assert!(!covers(
-            k,
-            "rust-lang.org",
-            &f("https://rust-lang.org.evil.com"),
-            &p
-        ));
+        assert!(covers(k, "rust-lang.org", &f("https://www.rust-lang.org/learn"), &p));
+        assert!(covers(k, "rust-lang.org", &f("https://doc.rust-lang.org/std"), &p));
+        assert!(!covers(k, "rust-lang.org", &f("https://evilrust-lang.org"), &p));
+        assert!(!covers(k, "rust-lang.org", &f("https://rust-lang.org.evil.com"), &p));
         assert!(!covers(k, "rust-lang.org", &f("file:///etc/passwd"), &p));
     }
 
@@ -828,35 +712,13 @@ mod tests {
     fn suggestions() {
         let p = project("/home/me/app");
         let s = |c: ToolCall| suggest(&c, &p).map(|d| d.pattern);
-        assert_eq!(
-            s(call("run_command", json!({"command": "git status -s"}))).as_deref(),
-            Some("git status")
-        );
-        assert_eq!(
-            s(call("run_command", json!({"command": "cargo test --all"}))).as_deref(),
-            Some("cargo test")
-        );
-        assert_eq!(
-            s(call("run_command", json!({"command": "python build.py"}))).as_deref(),
-            Some("python build.py")
-        );
+        assert_eq!(s(call("run_command", json!({"command": "git status -s"}))).as_deref(), Some("git status"));
+        assert_eq!(s(call("run_command", json!({"command": "cargo test --all"}))).as_deref(), Some("cargo test"));
+        assert_eq!(s(call("run_command", json!({"command": "python build.py"}))).as_deref(), Some("python build.py"));
         assert_eq!(s(call("run_command", json!({"command": "ls | wc"}))), None);
-        assert_eq!(
-            s(call("write_file", json!({"path": "src/ui/a.tsx"}))).as_deref(),
-            Some("src/ui")
-        );
-        assert_eq!(
-            s(call("write_file", json!({"path": "a.txt"}))).as_deref(),
-            Some(".")
-        );
-        assert_eq!(
-            s(call(
-                "fetch_url",
-                json!({"url": "https://www.example.com/x"})
-            ))
-            .as_deref(),
-            Some("example.com")
-        );
+        assert_eq!(s(call("write_file", json!({"path": "src/ui/a.tsx"}))).as_deref(), Some("src/ui"));
+        assert_eq!(s(call("write_file", json!({"path": "a.txt"}))).as_deref(), Some("."));
+        assert_eq!(s(call("fetch_url", json!({"url": "https://www.example.com/x"}))).as_deref(), Some("example.com"));
         assert_eq!(s(call("read_file", json!({"path": "a"}))), None);
     }
 
@@ -879,10 +741,7 @@ mod tests {
         let r = add_rule(&c, &d).unwrap();
         assert_eq!(add_rule(&c, &d).unwrap().id, r.id);
         assert_eq!(r.project_name.as_deref(), Some("P"));
-        let hit = call(
-            "run_command",
-            json!({"command": "npm test -- --watch=false"}),
-        );
+        let hit = call("run_command", json!({"command": "npm test -- --watch=false"}));
         assert_eq!(matching_rule(&c, &hit, &p).unwrap(), Some(r.id));
         let mut other = p.clone();
         other.id = "q".into();
@@ -908,47 +767,20 @@ mod tests {
         assert_eq!(rows[0].decision, "rule");
         assert_eq!(rows[0].session_title, "Old chat");
         assert!(!rows[0].session_exists);
-        let (rows, _) = list_audit(
-            &c,
-            &AuditQuery {
-                filter: Some("files".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let (rows, _) = list_audit(&c, &AuditQuery { filter: Some("files".into()), ..Default::default() }).unwrap();
         assert!(rows.is_empty());
         assert!(delete_rule(&c, r.id).unwrap());
     }
 
     #[test]
     fn cleaning_rules() {
-        let web = RuleDraft {
-            kind: RuleKind::Web,
-            pattern: "https://www.Example.com/a".into(),
-            project_id: None,
-            label: String::new(),
-        };
+        let web = RuleDraft { kind: RuleKind::Web, pattern: "https://www.Example.com/a".into(), project_id: None, label: String::new() };
         assert_eq!(clean(&web).unwrap().pattern, "example.com");
-        let cmd = RuleDraft {
-            kind: RuleKind::Command,
-            pattern: "git status; rm".into(),
-            project_id: None,
-            label: String::new(),
-        };
+        let cmd = RuleDraft { kind: RuleKind::Command, pattern: "git status; rm".into(), project_id: None, label: String::new() };
         assert!(clean(&cmd).is_err());
-        let files = RuleDraft {
-            kind: RuleKind::Files,
-            pattern: "../x".into(),
-            project_id: Some("p".into()),
-            label: String::new(),
-        };
+        let files = RuleDraft { kind: RuleKind::Files, pattern: "../x".into(), project_id: Some("p".into()), label: String::new() };
         assert!(clean(&files).is_err());
-        let files = RuleDraft {
-            kind: RuleKind::Files,
-            pattern: "src".into(),
-            project_id: None,
-            label: String::new(),
-        };
+        let files = RuleDraft { kind: RuleKind::Files, pattern: "src".into(), project_id: None, label: String::new() };
         assert!(clean(&files).is_err());
     }
 }

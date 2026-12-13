@@ -40,10 +40,7 @@ fn mock_exe() -> Option<PathBuf> {
         .stderr(std::process::Stdio::inherit())
         .output()
         .ok()?;
-    assert!(
-        out.status.success(),
-        "building the mock_llama example failed"
-    );
+    assert!(out.status.success(), "building the mock_llama example failed");
     let p = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())

@@ -235,10 +235,7 @@ pub struct HostConfig {
 /// `root`, guarded by the host's own bearer token.
 pub fn host_app(cfg: HostConfig) -> Result<Router> {
     let sandbox = Arc::new(Sandbox::new(&cfg.root, &[])?);
-    let data_dir = cfg
-        .data_dir
-        .clone()
-        .unwrap_or_else(crate::config::default_data_dir);
+    let data_dir = cfg.data_dir.clone().unwrap_or_else(crate::config::default_data_dir);
     let kb = match crate::knowledge::Index::open(&data_dir.join("knowledge.db")) {
         Ok(i) => Some(i),
         Err(e) => {
@@ -258,7 +255,10 @@ pub fn host_app(cfg: HostConfig) -> Result<Router> {
         .route("/kb/search", post(kb_search))
         .route("/kb/read", post(kb_read))
         .route("/kb/forget", post(kb_forget))
-        .layer(middleware::from_fn_with_state(cfg.clone(), auth))
+        .layer(middleware::from_fn_with_state(
+            cfg.clone(),
+            auth,
+        ))
         .with_state(HostState {
             cfg,
             sandbox,
@@ -308,9 +308,9 @@ impl HostState {
 
 impl HostState {
     fn kb(&self) -> ApiResult<&Arc<crate::knowledge::Index>> {
-        self.kb.as_ref().ok_or_else(|| {
-            DeviceError::Internal("document search is unavailable on this computer".into())
-        })
+        self.kb
+            .as_ref()
+            .ok_or_else(|| DeviceError::Internal("document search is unavailable on this computer".into()))
     }
 
     /// A chosen folder as its index key, if it exists inside this device's root.
@@ -325,10 +325,7 @@ impl HostState {
     }
 
     fn kb_folders(&self, folders: &[String]) -> Vec<String> {
-        folders
-            .iter()
-            .filter_map(|f| self.kb_folder(f).ok())
-            .collect()
+        folders.iter().filter_map(|f| self.kb_folder(f).ok()).collect()
     }
 }
 
@@ -449,10 +446,7 @@ async fn auth(State(token): State<HostConfig>, req: Request, next: Next) -> Resp
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            v.strip_prefix("Bearer ")
-                .or_else(|| v.strip_prefix("bearer "))
-        })
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
         .map(|s| s.trim());
     if got.is_some_and(|t| constant_time_eq(t.as_bytes(), expected)) {
         return next.run(req).await;
@@ -480,9 +474,7 @@ async fn list(State(st): State<HostState>, req: Request) -> ApiResult<Json<Value
     let path = query_path(&req).unwrap_or_else(|| ".".into());
     let dir = sandbox.resolve_existing(&path, Access::Read)?;
     if !dir.is_dir() {
-        return Err(DeviceError::BadRequest(format!(
-            "{path} is not a directory"
-        )));
+        return Err(DeviceError::BadRequest(format!("{path} is not a directory")));
     }
     let mut rd = tokio::fs::read_dir(&dir).await?;
     let mut entries: Vec<(bool, String, u64)> = Vec::new();
@@ -595,13 +587,13 @@ async fn edit(
             return Err(DeviceError::BadRequest(format!(
                 "old_text not found in {}",
                 sandbox.display(&path)
-            )));
+            )))
         }
         1 => {}
         n => {
             return Err(DeviceError::Conflict(format!(
                 "old_text appears {n} times; include more context so it is unique"
-            )));
+            )))
         }
     }
     let new = if old != body.old_text {
@@ -833,10 +825,7 @@ impl DeviceClient {
     /// over HTTP otherwise.
     pub fn for_device(d: &Device, links: &crate::link::LinkHub) -> Self {
         if d.is_link() {
-            Self {
-                transport: Transport::Link(links.get(&d.id)),
-                folder: None,
-            }
+            Self { transport: Transport::Link(links.get(&d.id)), folder: None }
         } else {
             Self::new(&d.url, &d.token)
         }
@@ -844,10 +833,7 @@ impl DeviceClient {
 
     /// Works in this folder on the device (an absolute path inside its root).
     pub fn in_folder(mut self, folder: Option<&str>) -> Self {
-        self.folder = folder
-            .map(str::trim)
-            .filter(|f| !f.is_empty())
-            .map(str::to_string);
+        self.folder = folder.map(str::trim).filter(|f| !f.is_empty()).map(str::to_string);
         self
     }
 
@@ -927,8 +913,7 @@ impl DeviceClient {
 
     /// A file's raw bytes.
     pub async fn read_bytes(&self, path: &str) -> Result<Vec<u8>> {
-        self.call("GET", &format!("/read?path={}", urlenc(path)), None)
-            .await
+        self.call("GET", &format!("/read?path={}", urlenc(path)), None).await
     }
 
     pub async fn read_file(&self, path: &str) -> Result<String> {
@@ -948,9 +933,7 @@ impl DeviceClient {
         Ok(format!(
             "wrote {} ({} bytes)",
             v.get("path").and_then(Value::as_str).unwrap_or(path),
-            v.get("bytes")
-                .and_then(Value::as_u64)
-                .unwrap_or(content.len() as u64)
+            v.get("bytes").and_then(Value::as_u64).unwrap_or(content.len() as u64)
         ))
     }
 
@@ -1006,16 +989,8 @@ impl DeviceClient {
             };
             let state = v.get("state").and_then(Value::as_str).unwrap_or("running");
             if state != "running" {
-                let stdout = v
-                    .get("stdout")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let stderr = v
-                    .get("stderr")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                let stdout = v.get("stdout").and_then(Value::as_str).unwrap_or("").to_string();
+                let stderr = v.get("stderr").and_then(Value::as_str).unwrap_or("").to_string();
                 let exit = v.get("exit_code").and_then(Value::as_i64).map(|n| n as i32);
                 let mut out = String::new();
                 match state {
@@ -1036,8 +1011,8 @@ impl DeviceClient {
                 }
                 out.push_str("--- stderr ---\n");
                 out.push_str(&stderr);
-                let is_error =
-                    matches!(state, "timed_out" | "cancelled" | "failed") || exit != Some(0);
+                let is_error = matches!(state, "timed_out" | "cancelled" | "failed")
+                    || exit != Some(0);
                 return Ok(ToolOutput {
                     content: tools::truncate_middle(&out, tools::MAX_COMMAND_OUTPUT),
                     is_error,
@@ -1073,9 +1048,7 @@ impl DeviceClient {
             .await
             .map_err(|e| {
                 if e.to_string().contains("answered 404") {
-                    anyhow::anyhow!(
-                        "Relay on this computer is too old to search documents; update it"
-                    )
+                    anyhow::anyhow!("Relay on this computer is too old to search documents; update it")
                 } else {
                     e
                 }
@@ -1158,9 +1131,7 @@ mod tests {
             root: root.clone(),
             shell: "sh".into(),
             default_timeout: 30,
-            data_dir: Some(
-                std::env::temp_dir().join(format!("relay-host-{}", uuid::Uuid::new_v4())),
-            ),
+            data_dir: Some(std::env::temp_dir().join(format!("relay-host-{}", uuid::Uuid::new_v4()))),
         };
         let app = host_app(cfg).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1171,11 +1142,7 @@ mod tests {
 
         // No token -> 401.
         assert_eq!(
-            http.get(format!("{base}/list"))
-                .send()
-                .await
-                .unwrap()
-                .status(),
+            http.get(format!("{base}/list")).send().await.unwrap().status(),
             axum::http::StatusCode::UNAUTHORIZED
         );
         // With token -> listing.
@@ -1205,10 +1172,7 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(root.join("src/b.txt")).unwrap(),
-            "x"
-        );
+        assert_eq!(std::fs::read_to_string(root.join("src/b.txt")).unwrap(), "x");
         // Edit it.
         let st = http
             .post(format!("{base}/edit"))
@@ -1219,10 +1183,7 @@ mod tests {
             .unwrap()
             .status();
         assert_eq!(st, axum::http::StatusCode::OK);
-        assert_eq!(
-            std::fs::read_to_string(root.join("src/b.txt")).unwrap(),
-            "xy"
-        );
+        assert_eq!(std::fs::read_to_string(root.join("src/b.txt")).unwrap(), "xy");
         let _ = std::fs::remove_dir_all(&base_dir);
     }
 
@@ -1234,11 +1195,7 @@ mod tests {
             token: "tok".into(),
             name: "test".into(),
             root: dir.clone(),
-            shell: if cfg!(windows) {
-                "cmd".into()
-            } else {
-                "sh".into()
-            },
+            shell: if cfg!(windows) { "cmd".into() } else { "sh".into() },
             default_timeout: 30,
             data_dir: Some(dir.join(".relay")),
         };

@@ -264,12 +264,8 @@ pub struct Report {
 }
 
 pub fn parse_report(arguments: &str) -> Result<Report, String> {
-    let r: Report = serde_json::from_str(if arguments.trim().is_empty() {
-        "{}"
-    } else {
-        arguments
-    })
-    .map_err(|e| format!("the report doesn't match the tool's fields ({e})"))?;
+    let r: Report = serde_json::from_str(if arguments.trim().is_empty() { "{}" } else { arguments })
+        .map_err(|e| format!("the report doesn't match the tool's fields ({e})"))?;
     if !matches!(r.status.as_str(), "done" | "partial" | "blocked") {
         return Err("status must be done, partial or blocked".into());
     }
@@ -335,9 +331,7 @@ fn sentences(s: &str) -> usize {
         let stop = lower
             .trim_end_matches(['"', '\'', ')', ']', '`', '*'])
             .ends_with(['.', '!', '?'])
-            && !ABBREV
-                .iter()
-                .any(|a| lower.trim_start_matches(['(', '"', '\'']).starts_with(a));
+            && !ABBREV.iter().any(|a| lower.trim_start_matches(['(', '"', '\'']).starts_with(a));
         if stop {
             if words >= 3 {
                 count += 1;
@@ -395,19 +389,12 @@ pub fn validate(brief: &Brief, user_messages: &[String]) -> Vec<String> {
         ));
     }
     let mut fields: Vec<(&str, &str)> = vec![("goal", goal)];
-    fields.extend(
-        brief
-            .constraints
-            .iter()
-            .map(|c| ("constraints", c.as_str())),
-    );
+    fields.extend(brief.constraints.iter().map(|c| ("constraints", c.as_str())));
     for (field, text) in fields {
         let lower = text.to_lowercase();
         if let Some(v) = VAGUE.iter().find(|v| {
             if v.chars().all(char::is_alphanumeric) {
-                lower
-                    .split(|c: char| !c.is_alphanumeric())
-                    .any(|w| w == **v)
+                lower.split(|c: char| !c.is_alphanumeric()).any(|w| w == **v)
             } else {
                 lower.contains(**v)
             }
@@ -471,18 +458,12 @@ pub fn validate(brief: &Brief, user_messages: &[String]) -> Vec<String> {
     }
     for (i, c) in brief.done_when.iter().enumerate() {
         let n = i + 1;
-        let need = |what: &str, v: &str| {
-            v.trim()
-                .is_empty()
-                .then(|| format!("done_when {n} ({}): needs {what}.", c.kind))
-        };
+        let need = |what: &str, v: &str| v.trim().is_empty().then(|| format!("done_when {n} ({}): needs {what}.", c.kind));
         let missing = match c.kind.as_str() {
             "file_exists" => need("path", &c.path),
             "file_contains" => need("path", &c.path).or_else(|| need("text", &c.text)),
             "command_succeeds" => need("command", &c.command),
-            "command_output_contains" => {
-                need("command", &c.command).or_else(|| need("text", &c.text))
-            }
+            "command_output_contains" => need("command", &c.command).or_else(|| need("text", &c.text)),
             other => Some(format!(
                 "done_when {n}: unknown kind \"{other}\". Use file_exists, file_contains, command_succeeds or command_output_contains."
             )),
@@ -529,12 +510,7 @@ pub fn worker_prompt(brief: &Brief, files: &[BriefFile], notify_on: bool) -> Str
 
 /// A worker's first message, or (`again`) more work for a worker chat that
 /// did an earlier round of this step.
-pub fn worker_prompt_for(
-    brief: &Brief,
-    files: &[BriefFile],
-    notify_on: bool,
-    again: bool,
-) -> String {
+pub fn worker_prompt_for(brief: &Brief, files: &[BriefFile], notify_on: bool, again: bool) -> String {
     let mut s = String::from(if again {
         "# More work on this step (from the project's task leader)\nThis changes or builds on what you did earlier in this chat. The files below are as they are now; go by them, not by your memory of them.\n\n"
     } else {
@@ -631,19 +607,12 @@ pub fn verify_request(
             "- {}: {}{}\n",
             c.check,
             if c.passed { "passed" } else { "FAILED" },
-            if c.detail.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", c.detail)
-            }
+            if c.detail.is_empty() { String::new() } else { format!(" ({})", c.detail) }
         ));
     }
     match report {
         Some(r) => {
-            u.push_str(&format!(
-                "\n## The worker's report\nstatus: {}\n{}\n",
-                r.status, r.summary
-            ));
+            u.push_str(&format!("\n## The worker's report\nstatus: {}\n{}\n", r.status, r.summary));
             for x in &r.uncertain {
                 u.push_str(&format!("unsure: {x}\n"));
             }
@@ -754,9 +723,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Delegation> {
         }),
         status: r.get(5)?,
         report: json_of(6)?.and_then(|j| serde_json::from_str(&j).ok()),
-        checks: json_of(7)?
-            .and_then(|j| serde_json::from_str(&j).ok())
-            .unwrap_or_default(),
+        checks: json_of(7)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
         verdict: json_of(8)?.and_then(|j| serde_json::from_str(&j).ok()),
         error: r.get(9)?,
         created_at: r.get(10)?,
@@ -769,12 +736,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Delegation> {
 /// A leader's delegations, oldest first, numbered by step (one per worker
 /// chat) and round.
 pub fn list(c: &Connection, leader_id: &str) -> Result<Vec<Delegation>> {
-    let mut st = c.prepare(&format!(
-        "{SELECT} WHERE d.leader_id = ?1 ORDER BY d.created_at, d.rowid"
-    ))?;
-    let mut rows = st
-        .query_map([leader_id], row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut st = c.prepare(&format!("{SELECT} WHERE d.leader_id = ?1 ORDER BY d.created_at, d.rowid"))?;
+    let mut rows = st.query_map([leader_id], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     number(&mut rows);
     Ok(rows)
 }
@@ -800,15 +763,9 @@ fn number(rows: &mut [Delegation]) {
 
 pub fn get(c: &Connection, id: &str) -> Result<Option<Delegation>> {
     let leader: Option<String> = c
-        .query_row(
-            "SELECT leader_id FROM delegations WHERE id = ?1",
-            [id],
-            |r| r.get(0),
-        )
+        .query_row("SELECT leader_id FROM delegations WHERE id = ?1", [id], |r| r.get(0))
         .optional()?;
-    let Some(leader) = leader else {
-        return Ok(None);
-    };
+    let Some(leader) = leader else { return Ok(None) };
     Ok(list(c, &leader)?.into_iter().find(|d| d.id == id))
 }
 
@@ -821,13 +778,8 @@ pub fn for_worker(c: &Connection, worker_id: &str) -> Result<Option<Delegation>>
             |r| r.get(0),
         )
         .optional()?;
-    let Some(leader) = leader else {
-        return Ok(None);
-    };
-    Ok(list(c, &leader)?
-        .into_iter()
-        .rev()
-        .find(|d| d.worker_id.as_deref() == Some(worker_id)))
+    let Some(leader) = leader else { return Ok(None) };
+    Ok(list(c, &leader)?.into_iter().rev().find(|d| d.worker_id.as_deref() == Some(worker_id)))
 }
 
 /// Each step's latest round, by step.
@@ -847,13 +799,7 @@ fn step_files(all: &[Delegation], step: usize) -> Vec<String> {
             .iter()
             .flat_map(|r| r.changed_files.iter().cloned())
             .chain(d.brief.files.iter().cloned())
-            .chain(
-                d.brief
-                    .done_when
-                    .iter()
-                    .filter(|c| !c.path.is_empty())
-                    .map(|c| c.path.clone()),
-            );
+            .chain(d.brief.done_when.iter().filter(|c| !c.path.is_empty()).map(|c| c.path.clone()));
         for p in paths {
             let p = norm_path(&p);
             if !p.is_empty() && !out.contains(&p) {
@@ -865,10 +811,7 @@ fn step_files(all: &[Delegation], step: usize) -> Vec<String> {
 }
 
 fn norm_path(p: &str) -> String {
-    p.trim()
-        .replace('\\', "/")
-        .trim_start_matches("./")
-        .to_lowercase()
+    p.trim().replace('\\', "/").trim_start_matches("./").to_lowercase()
 }
 
 /// Which worker chat a brief goes to: Ok(Some(step)) carries on in that
@@ -884,9 +827,7 @@ pub fn route(brief: &Brief, all: &[Delegation]) -> Result<Option<usize>, String>
                 Err(if steps == 0 {
                     "continue_step: there are no earlier steps yet. Leave it out.".into()
                 } else {
-                    format!(
-                        "continue_step: there is no step {n}; the steps so far are 1 to {steps}."
-                    )
+                    format!("continue_step: there is no step {n}; the steps so far are 1 to {steps}.")
                 })
             } else {
                 Ok(Some(n))
@@ -897,13 +838,7 @@ pub fn route(brief: &Brief, all: &[Delegation]) -> Result<Option<usize>, String>
                 .files
                 .iter()
                 .cloned()
-                .chain(
-                    brief
-                        .done_when
-                        .iter()
-                        .filter(|c| !c.path.is_empty())
-                        .map(|c| c.path.clone()),
-                )
+                .chain(brief.done_when.iter().filter(|c| !c.path.is_empty()).map(|c| c.path.clone()))
                 .map(|p| norm_path(&p))
                 .collect();
             // The latest step that touched one of these files.
@@ -927,31 +862,17 @@ pub fn steps_summary(all: &[Delegation]) -> String {
     if latest.is_empty() {
         return String::new();
     }
-    let mut s = String::from(
-        "\n# Steps so far\nTo change, fix or extend one of these, call delegate with continue_step set to its number: its worker chat carries on with the context it already has. Start a new step only for separate work.\n",
-    );
+    let mut s = String::from("\n# Steps so far\nTo change, fix or extend one of these, call delegate with continue_step set to its number: its worker chat carries on with the context it already has. Start a new step only for separate work.\n");
     let skip = latest.len().saturating_sub(25);
     for d in latest.into_iter().skip(skip) {
         let files = step_files(all, d.step);
         let files = if files.is_empty() {
             String::new()
         } else {
-            format!(
-                " | files: {}",
-                files.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
-            )
+            format!(" | files: {}", files.iter().take(6).cloned().collect::<Vec<_>>().join(", "))
         };
-        let rounds = if d.round > 1 {
-            format!(", {} rounds", d.round)
-        } else {
-            String::new()
-        };
-        s.push_str(&format!(
-            "- Step {} ({}{rounds}): {}{files}\n",
-            d.step,
-            d.status,
-            clip(&d.brief.goal, 120)
-        ));
+        let rounds = if d.round > 1 { format!(", {} rounds", d.round) } else { String::new() };
+        s.push_str(&format!("- Step {} ({}{rounds}): {}{files}\n", d.step, d.status, clip(&d.brief.goal, 120)));
     }
     s
 }
@@ -964,15 +885,11 @@ pub fn finished_workers(c: &Connection, leader_id: &str) -> Result<Vec<String>> 
     let all = list(c, leader_id)?;
     let mut out = Vec::new();
     for d in latest_rounds(&all) {
-        let Some(w) = d.worker_id.as_deref() else {
-            continue;
-        };
+        let Some(w) = d.worker_id.as_deref() else { continue };
         if d.status != "passed" || out.iter().any(|x: &String| x == w) {
             continue;
         }
-        let Some(s) = db::get_session(c, w)? else {
-            continue;
-        };
+        let Some(s) = db::get_session(c, w)? else { continue };
         if s.archived || s.status == "running" {
             continue;
         }
@@ -993,10 +910,7 @@ fn isactive(status: &str) -> bool {
 }
 
 fn set_status(c: &Connection, id: &str, status: &str) -> Result<()> {
-    c.execute(
-        "UPDATE delegations SET status = ?1 WHERE id = ?2",
-        params![status, id],
-    )?;
+    c.execute("UPDATE delegations SET status = ?1 WHERE id = ?2", params![status, id])?;
     Ok(())
 }
 
@@ -1036,14 +950,7 @@ fn worker_title(goal: &str) -> String {
 pub fn judge(check: &Check, out: &ToolOutput) -> CheckResult {
     let first_error = || clip(out.content.lines().next().unwrap_or(""), CHECK_DETAIL_CHARS);
     let (passed, detail) = match check.kind.as_str() {
-        "file_exists" => (
-            !out.is_error,
-            if out.is_error {
-                first_error()
-            } else {
-                String::new()
-            },
-        ),
+        "file_exists" => (!out.is_error, if out.is_error { first_error() } else { String::new() }),
         "file_contains" => {
             if out.is_error {
                 (false, first_error())
@@ -1055,26 +962,15 @@ pub fn judge(check: &Check, out: &ToolOutput) -> CheckResult {
         }
         "command_succeeds" => (
             !out.is_error,
-            if out.is_error {
-                command_tail(&out.content)
-            } else {
-                String::new()
-            },
+            if out.is_error { command_tail(&out.content) } else { String::new() },
         ),
         "command_output_contains" => {
             // The command's own output, not Relay's exit-code line.
-            let body = out
-                .content
-                .split_once("--- stdout ---")
-                .map(|x| x.1)
-                .unwrap_or(&out.content);
+            let body = out.content.split_once("--- stdout ---").map(|x| x.1).unwrap_or(&out.content);
             if body.contains(&check.text) {
                 (true, String::new())
             } else {
-                (
-                    false,
-                    format!("not in the output: {}", command_tail(&out.content)),
-                )
+                (false, format!("not in the output: {}", command_tail(&out.content)))
             }
         }
         _ => (false, "unknown check".into()),
@@ -1097,12 +993,7 @@ fn command_tail(out: &str) -> String {
     if n <= CHECK_DETAIL_CHARS {
         tail
     } else {
-        format!(
-            "…{}",
-            tail.chars()
-                .skip(n - CHECK_DETAIL_CHARS)
-                .collect::<String>()
-        )
+        format!("…{}", tail.chars().skip(n - CHECK_DETAIL_CHARS).collect::<String>())
     }
 }
 
@@ -1135,22 +1026,12 @@ impl AgentManager {
         super::lock(&self.delegating).iter().cloned().collect()
     }
 
-    async fn place_tool(
-        &self,
-        place: &Place<'_>,
-        call: &db::ToolCall,
-        cancel: &CancellationToken,
-    ) -> ToolOutput {
+    async fn place_tool(&self, place: &Place<'_>, call: &db::ToolCall, cancel: &CancellationToken) -> ToolOutput {
         run_tool(place.ctx, place.device, &self.knowledge, call, cancel, "").await
     }
 
     fn emit_delegation(&self, d: &Delegation) {
-        self.emit(
-            &d.leader_id,
-            Event::Delegation {
-                delegation: Box::new(d.clone()),
-            },
-        );
+        self.emit(&d.leader_id, Event::Delegation { delegation: Box::new(d.clone()) });
     }
 
     async fn reload(&self, id: &str) -> Option<Delegation> {
@@ -1172,10 +1053,7 @@ impl AgentManager {
             Ok(r) => r,
             Err(e) => return err(format!("error: {e}. Call report again with all fields.")),
         };
-        let (sid, json) = (
-            session.id.clone(),
-            serde_json::to_string(&report).unwrap_or_default(),
-        );
+        let (sid, json) = (session.id.clone(), serde_json::to_string(&report).unwrap_or_default());
         let saved = self
             .db
             .call(move |c| {
@@ -1191,9 +1069,7 @@ impl AgentManager {
                 content: "Saved. Relay now checks your work. Finish with one short line.".into(),
                 is_error: false,
             },
-            Ok(_) => err(
-                "error: this chat isn't a worker of a task leader, so there's nothing to report to",
-            ),
+            Ok(_) => err("error: this chat isn't a worker of a task leader, so there's nothing to report to"),
             Err(e) => err(format!("error: could not save the report: {e:#}")),
         }
     }
@@ -1212,11 +1088,7 @@ impl AgentManager {
         if session.kind != KIND_LEADER {
             return err("error: only a project's task leader can delegate");
         }
-        let brief: Brief = match serde_json::from_str(if call.arguments.trim().is_empty() {
-            "{}"
-        } else {
-            &call.arguments
-        }) {
+        let brief: Brief = match serde_json::from_str(if call.arguments.trim().is_empty() { "{}" } else { &call.arguments }) {
             Ok(b) => b,
             Err(e) => {
                 return err(format!(
@@ -1251,9 +1123,7 @@ impl AgentManager {
         let mut budget = BRIEF_FILE_BUDGET;
         if problems.is_empty() {
             for f in &brief.files {
-                let out = self
-                    .place_tool(&place, &tool_call("read_file", json!({"path": f})), cancel)
-                    .await;
+                let out = self.place_tool(&place, &tool_call("read_file", json!({"path": f})), cancel).await;
                 if out.is_error {
                     problems.push(format!(
                         "files: can't read \"{f}\" ({}). List only files that exist; the worker can create new ones.",
@@ -1266,10 +1136,7 @@ impl AgentManager {
                     budget -= n;
                     out.content
                 });
-                files.push(BriefFile {
-                    path: f.clone(),
-                    text,
-                });
+                files.push(BriefFile { path: f.clone(), text });
             }
         }
         if !problems.is_empty() {
@@ -1281,27 +1148,17 @@ impl AgentManager {
 
         // Edits to earlier work go back to the worker chat that did it.
         let lid = session.id.clone();
-        let earlier = self
-            .db
-            .call(move |c| list(c, &lid))
-            .await
-            .unwrap_or_default();
+        let earlier = self.db.call(move |c| list(c, &lid)).await.unwrap_or_default();
         let reuse = match route(&brief, &earlier) {
             Ok(None) => None,
             Ok(Some(n)) => match latest_rounds(&earlier).into_iter().find(|d| d.step == n) {
                 Some(d) if isactive(&d.status) => {
-                    return err(format!(
-                        "Brief rejected: step {n} is still running. Wait for its result."
-                    ));
+                    return err(format!("Brief rejected: step {n} is still running. Wait for its result."));
                 }
                 Some(d) => d.worker_id.clone().map(|w| (n, w)),
                 None => None,
             },
-            Err(why) => {
-                return err(format!(
-                    "Brief rejected. Fix this and call delegate again:\n- {why}"
-                ));
-            }
+            Err(why) => return err(format!("Brief rejected. Fix this and call delegate again:\n- {why}")),
         };
 
         // A worker chat in the same project, queued like any background task.
@@ -1360,22 +1217,13 @@ impl AgentManager {
         // GPU still does one thing at a time).
         super::lock(&self.delegating).insert(session.id.clone());
         self.queue_poke.notify_one();
-        let outcome = self
-            .wait_for_worker(&id, &queue_id, &worker_id, cancel)
-            .await;
+        let outcome = self.wait_for_worker(&id, &queue_id, &worker_id, cancel).await;
         super::lock(&self.delegating).remove(&session.id);
         self.queue_poke.notify_one();
         let (queue_status, queue_error) = match outcome {
             Some(x) => x,
             None => {
-                self.finish(
-                    &id,
-                    "stopped",
-                    None,
-                    None,
-                    Some("the task leader was stopped"),
-                )
-                .await;
+                self.finish(&id, "stopped", None, None, Some("the task leader was stopped")).await;
                 return err("cancelled by user while the worker ran");
             }
         };
@@ -1398,33 +1246,19 @@ impl AgentManager {
         let cj = serde_json::to_string(&checks).unwrap_or_default();
         let _ = self
             .db
-            .call(move |c| {
-                Ok(c.execute(
-                    "UPDATE delegations SET checks = ?1 WHERE id = ?2",
-                    params![cj, i],
-                )?)
-            })
+            .call(move |c| Ok(c.execute("UPDATE delegations SET checks = ?1 WHERE id = ?2", params![cj, i])?))
             .await;
 
         let verdict = if worker_ok && !cancel.is_cancelled() {
             self.update_and_emit(&id, "verifying").await;
             let mut shown = Vec::new();
-            for f in report
-                .iter()
-                .flat_map(|r| r.changed_files.iter())
-                .take(VERIFY_FILES)
-            {
-                let out = self
-                    .place_tool(&place, &tool_call("read_file", json!({"path": f})), cancel)
-                    .await;
+            for f in report.iter().flat_map(|r| r.changed_files.iter()).take(VERIFY_FILES) {
+                let out = self.place_tool(&place, &tool_call("read_file", json!({"path": f})), cancel).await;
                 if !out.is_error {
                     shown.push((f.clone(), clip(&out.content, VERIFY_FILE_CHARS)));
                 }
             }
-            Some(
-                self.verify(&conf, &brief, report.as_ref(), &checks, &shown, cancel)
-                    .await,
-            )
+            Some(self.verify(&conf, &brief, report.as_ref(), &checks, &shown, cancel).await)
         } else {
             None
         };
@@ -1458,21 +1292,11 @@ impl AgentManager {
         }
         match &report {
             None if worker_ok => problems.push("the worker didn't call report".into()),
-            Some(r) if r.status != "done" => {
-                problems.push(format!("the worker reported {}", r.status))
-            }
+            Some(r) if r.status != "done" => problems.push(format!("the worker reported {}", r.status)),
             _ => {}
         }
         for c in checks.iter().filter(|c| !c.passed) {
-            problems.push(format!(
-                "check failed: {}{}",
-                c.check,
-                if c.detail.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", c.detail)
-                }
-            ));
+            problems.push(format!("check failed: {}{}", c.check, if c.detail.is_empty() { String::new() } else { format!(" ({})", c.detail) }));
         }
         if let Some(v) = verdict.as_ref().filter(|v| v.verdict != "pass") {
             problems.push(format!("review {}: {}", v.verdict, v.reason));
@@ -1512,19 +1336,9 @@ impl AgentManager {
         let mut shown_running = false;
         loop {
             let qid = queue_id.to_string();
-            let item = self
-                .db
-                .call(move |c| crate::tasks::get_queue_item(c, &qid))
-                .await
-                .ok()
-                .flatten();
+            let item = self.db.call(move |c| crate::tasks::get_queue_item(c, &qid)).await.ok().flatten();
             match item {
-                None => {
-                    return Some((
-                        "stopped".into(),
-                        Some("it was taken out of the task list".into()),
-                    ));
-                }
+                None => return Some(("stopped".into(), Some("it was taken out of the task list".into()))),
                 Some(it) if it.status == "running" && !shown_running => {
                     shown_running = true;
                     self.update_and_emit(id, "running").await;
@@ -1560,7 +1374,10 @@ impl AgentManager {
             return;
         }
         let lid = leader_id.to_string();
-        let done = self.db.call(move |c| finished_workers(c, &lid)).await;
+        let done = self
+            .db
+            .call(move |c| finished_workers(c, &lid))
+            .await;
         let ids = match done {
             Ok(ids) => ids,
             Err(e) => {
@@ -1636,20 +1453,9 @@ impl AgentManager {
         let body = verify_request(&conf.llama.model_name, brief, report, checks, files);
         let url = format!("{}/v1/chat/completions", self.model.base_url());
         let ask = async {
-            let res = self
-                .http
-                .post(&url)
-                .json(&body)
-                .timeout(VERIFY_TIMEOUT)
-                .send()
-                .await?;
+            let res = self.http.post(&url).json(&body).timeout(VERIFY_TIMEOUT).send().await?;
             let v: Value = res.error_for_status()?.json().await?;
-            Ok::<_, anyhow::Error>(
-                v["choices"][0]["message"]["content"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string(),
-            )
+            Ok::<_, anyhow::Error>(v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string())
         };
         let raw = tokio::select! {
             r = ask => r,
@@ -1674,24 +1480,13 @@ mod tests {
 
     fn brief() -> Brief {
         Brief {
-            goal: "Add a --verbose flag to cli.py that prints each file name as it is processed."
-                .into(),
+            goal: "Add a --verbose flag to cli.py that prints each file name as it is processed.".into(),
             files: vec!["cli.py".into()],
             user_words: vec!["can you add a verbose flag that prints each file".into()],
             constraints: vec!["Keep the default output unchanged.".into()],
             done_when: vec![
-                Check {
-                    kind: "command_output_contains".into(),
-                    path: String::new(),
-                    text: "a.txt".into(),
-                    command: "python cli.py --verbose".into(),
-                },
-                Check {
-                    kind: "file_contains".into(),
-                    path: "cli.py".into(),
-                    text: "--verbose".into(),
-                    command: String::new(),
-                },
+                Check { kind: "command_output_contains".into(), path: String::new(), text: "a.txt".into(), command: "python cli.py --verbose".into() },
+                Check { kind: "file_contains".into(), path: "cli.py".into(), text: "--verbose".into(), command: String::new() },
             ],
             continue_step: None,
         }
@@ -1740,33 +1535,16 @@ mod tests {
         b.user_words = vec!["Can you add ... prints each file".into()];
         assert_eq!(validate(&b, &users()), Vec::<String>::new());
         b.user_words = vec!["prints each file ... Can you add".into()];
-        assert!(
-            validate(&b, &users())
-                .iter()
-                .any(|x| x.contains("isn't in the user's messages"))
-        );
+        assert!(validate(&b, &users()).iter().any(|x| x.contains("isn't in the user's messages")));
         b.user_words = vec!["Can you add ... a red button".into()];
-        assert!(
-            validate(&b, &users())
-                .iter()
-                .any(|x| x.contains("isn't in the user's messages"))
-        );
+        assert!(validate(&b, &users()).iter().any(|x| x.contains("isn't in the user's messages")));
     }
 
     #[test]
     fn dots_inside_names_are_not_sentences() {
-        assert_eq!(
-            sentences("Rename cli.py to main.py and bump v1.0.21 in Cargo.toml."),
-            1
-        );
-        assert_eq!(
-            sentences("Use a helper, e.g. normalize() in leader.rs, for this. Keep tests green."),
-            2
-        );
-        assert_eq!(
-            sentences("Fix it. Now. Please do it now. And then this one too."),
-            2
-        );
+        assert_eq!(sentences("Rename cli.py to main.py and bump v1.0.21 in Cargo.toml."), 1);
+        assert_eq!(sentences("Use a helper, e.g. normalize() in leader.rs, for this. Keep tests green."), 2);
+        assert_eq!(sentences("Fix it. Now. Please do it now. And then this one too."), 2);
     }
 
     #[test]
@@ -1782,16 +1560,9 @@ mod tests {
         let mut b = brief();
         b.user_words = vec!["the user wants a flag for verbose output".into()];
         let p = validate(&b, &users());
-        assert!(
-            p.iter().any(|x| x.contains("isn't in the user's messages")),
-            "{p:?}"
-        );
+        assert!(p.iter().any(|x| x.contains("isn't in the user's messages")), "{p:?}");
         b.user_words = vec![];
-        assert!(
-            validate(&b, &users())
-                .iter()
-                .any(|x| x.starts_with("user_words"))
-        );
+        assert!(validate(&b, &users()).iter().any(|x| x.starts_with("user_words")));
     }
 
     #[test]
@@ -1801,22 +1572,11 @@ mod tests {
         let p = validate(&b, &users());
         assert!(p.iter().any(|x| x.contains("as discussed")), "{p:?}");
         b.goal = "Fix it".into();
-        assert!(
-            validate(&b, &users())
-                .iter()
-                .any(|x| x.contains("too short"))
-        );
+        assert!(validate(&b, &users()).iter().any(|x| x.contains("too short")));
         b.goal = "Add the flag to the parser. Then print each file name. Then update the README with docs.".into();
-        assert!(
-            validate(&b, &users()).is_empty(),
-            "three sentences are fine"
-        );
+        assert!(validate(&b, &users()).is_empty(), "three sentences are fine");
         b.goal = "Add the flag to the parser. Then print each file name. Then update the README with docs. Then bump the version number.".into();
-        assert!(
-            validate(&b, &users())
-                .iter()
-                .any(|x| x.contains("4 sentences"))
-        );
+        assert!(validate(&b, &users()).iter().any(|x| x.contains("4 sentences")));
         // "todo" only as a word, not inside "todos.py".
         b.goal = "Add a --verbose flag to todos.py that prints each file name.".into();
         assert!(validate(&b, &users()).is_empty());
@@ -1826,36 +1586,12 @@ mod tests {
     fn checks_need_their_fields_and_safe_paths() {
         let mut b = brief();
         b.done_when = vec![];
-        assert!(
-            validate(&b, &users())
-                .iter()
-                .any(|x| x.starts_with("done_when"))
-        );
+        assert!(validate(&b, &users()).iter().any(|x| x.starts_with("done_when")));
         b.done_when = vec![
-            Check {
-                kind: "file_contains".into(),
-                path: "a.py".into(),
-                text: String::new(),
-                command: String::new(),
-            },
-            Check {
-                kind: "file_exists".into(),
-                path: "../secret".into(),
-                text: String::new(),
-                command: String::new(),
-            },
-            Check {
-                kind: "command_succeeds".into(),
-                path: String::new(),
-                text: String::new(),
-                command: "shutdown /s".into(),
-            },
-            Check {
-                kind: "looks_good".into(),
-                path: String::new(),
-                text: String::new(),
-                command: String::new(),
-            },
+            Check { kind: "file_contains".into(), path: "a.py".into(), text: String::new(), command: String::new() },
+            Check { kind: "file_exists".into(), path: "../secret".into(), text: String::new(), command: String::new() },
+            Check { kind: "command_succeeds".into(), path: String::new(), text: String::new(), command: "shutdown /s".into() },
+            Check { kind: "looks_good".into(), path: String::new(), text: String::new(), command: String::new() },
         ];
         let p = validate(&b, &users());
         assert_eq!(p.len(), 4, "{p:?}");
@@ -1867,14 +1603,8 @@ mod tests {
     #[test]
     fn worker_prompt_carries_real_words_and_files() {
         let files = vec![
-            BriefFile {
-                path: "cli.py".into(),
-                text: Some("print('hi')\n".into()),
-            },
-            BriefFile {
-                path: "big.py".into(),
-                text: None,
-            },
+            BriefFile { path: "cli.py".into(), text: Some("print('hi')\n".into()) },
+            BriefFile { path: "big.py".into(), text: None },
         ];
         let p = worker_prompt(&brief(), &files, true);
         assert!(p.contains("> can you add a verbose flag that prints each file"));
@@ -1887,53 +1617,23 @@ mod tests {
 
     #[test]
     fn judges_checks() {
-        let ok = |s: &str| ToolOutput {
-            content: s.into(),
-            is_error: false,
-        };
-        let bad = |s: &str| ToolOutput {
-            content: s.into(),
-            is_error: true,
-        };
+        let ok = |s: &str| ToolOutput { content: s.into(), is_error: false };
+        let bad = |s: &str| ToolOutput { content: s.into(), is_error: true };
         let b = brief();
         let run = "exit_code: 0\n--- stdout ---\nreading a.txt\n--- stderr ---\n";
         assert!(judge(&b.done_when[0], &ok(run)).passed);
-        assert!(
-            !judge(
-                &b.done_when[0],
-                &ok("exit_code: 0\n--- stdout ---\nnothing\n--- stderr ---\n")
-            )
-            .passed
-        );
+        assert!(!judge(&b.done_when[0], &ok("exit_code: 0\n--- stdout ---\nnothing\n--- stderr ---\n")).passed);
         assert!(judge(&b.done_when[1], &ok("parser.add_argument('--verbose')")).passed);
         assert!(!judge(&b.done_when[1], &bad("error: no such file")).passed);
-        let cmd = Check {
-            kind: "command_succeeds".into(),
-            path: String::new(),
-            text: String::new(),
-            command: "pytest".into(),
-        };
-        let r = judge(
-            &cmd,
-            &bad("exit_code: 1\n--- stdout ---\n1 failed\n--- stderr ---\nAssertionError"),
-        );
+        let cmd = Check { kind: "command_succeeds".into(), path: String::new(), text: String::new(), command: "pytest".into() };
+        let r = judge(&cmd, &bad("exit_code: 1\n--- stdout ---\n1 failed\n--- stderr ---\nAssertionError"));
         assert!(!r.passed && r.detail.contains("AssertionError"), "{r:?}");
     }
 
     #[test]
     fn reads_verdicts_and_reports() {
-        assert_eq!(
-            parse_verdict("{\"verdict\":\"pass\",\"reason\":\"ok\"}")
-                .unwrap()
-                .verdict,
-            "pass"
-        );
-        assert_eq!(
-            parse_verdict("```json\n{\"verdict\": \"FAIL\", \"reason\": \"no flag\"}\n```")
-                .unwrap()
-                .verdict,
-            "fail"
-        );
+        assert_eq!(parse_verdict("{\"verdict\":\"pass\",\"reason\":\"ok\"}").unwrap().verdict, "pass");
+        assert_eq!(parse_verdict("```json\n{\"verdict\": \"FAIL\", \"reason\": \"no flag\"}\n```").unwrap().verdict, "fail");
         assert!(parse_verdict("looks fine to me").is_none());
         assert!(parse_verdict("{\"verdict\":\"maybe\"}").is_none());
         assert!(parse_report("{\"status\":\"done\",\"changed_files\":[\"a\"],\"summary\":\"did it\",\"uncertain\":[]}").is_ok());
@@ -1977,10 +1677,7 @@ mod tests {
             done("w1", "Fix the parser", &["cli.py", "tests/test_cli.py"]),
         ];
         number(&mut all);
-        assert_eq!(
-            all.iter().map(|d| (d.step, d.round)).collect::<Vec<_>>(),
-            vec![(1, 1), (2, 1), (1, 2)]
-        );
+        assert_eq!(all.iter().map(|d| (d.step, d.round)).collect::<Vec<_>>(), vec![(1, 1), (2, 1), (1, 2)]);
         assert_eq!(latest_rounds(&all).len(), 2);
 
         // Touching cli.py without saying which step: sent back, pointing at step 1.
@@ -2007,16 +1704,8 @@ mod tests {
         assert!(route(&b, &all).is_err());
 
         let summary = steps_summary(&all);
-        assert!(
-            summary.contains(
-                "- Step 1 (passed, 2 rounds): Fix the parser | files: cli.py, tests/test_cli.py"
-            ),
-            "{summary}"
-        );
-        assert!(
-            summary.contains("- Step 2 (passed): Write the README | files: readme.md"),
-            "{summary}"
-        );
+        assert!(summary.contains("- Step 1 (passed, 2 rounds): Fix the parser | files: cli.py, tests/test_cli.py"), "{summary}");
+        assert!(summary.contains("- Step 2 (passed): Write the README | files: readme.md"), "{summary}");
         assert!(steps_summary(&[]).is_empty());
     }
 
@@ -2034,18 +1723,8 @@ mod tests {
 
     #[test]
     fn verify_request_is_small_and_constrained() {
-        let checks = vec![CheckResult {
-            check: "x".into(),
-            passed: true,
-            detail: String::new(),
-        }];
-        let body = verify_request(
-            "m",
-            &brief(),
-            None,
-            &checks,
-            &[("cli.py".into(), "code".into())],
-        );
+        let checks = vec![CheckResult { check: "x".into(), passed: true, detail: String::new() }];
+        let body = verify_request("m", &brief(), None, &checks, &[("cli.py".into(), "code".into())]);
         assert_eq!(body["response_format"]["type"], "json_schema");
         assert_eq!(body["stream"], false);
         let user = body["messages"][1]["content"].as_str().unwrap();
