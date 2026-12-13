@@ -28,9 +28,34 @@ pub struct Extra {
 }
 
 impl Extra {
+    /// True for the added file itself, or for the added folder and anything
+    /// at any depth inside it.
     fn covers(&self, p: &Path) -> bool {
-        if self.file { p == self.path } else { p.starts_with(&self.path) }
+        if self.file { same_path(p, &self.path) } else { under(p, &self.path) }
     }
+}
+
+/// `p` is `base` or inside it, compared component by component (ignoring
+/// case on Windows, where paths typed by the model may differ in case).
+fn under(p: &Path, base: &Path) -> bool {
+    if cfg!(windows) {
+        let mut pc = p.components();
+        for b in base.components() {
+            match pc.next() {
+                Some(c)
+                    if c.as_os_str().to_string_lossy().to_lowercase()
+                        == b.as_os_str().to_string_lossy().to_lowercase() => {}
+                _ => return false,
+            }
+        }
+        true
+    } else {
+        p.starts_with(base)
+    }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    under(a, b) && under(b, a)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,11 +102,43 @@ impl Sandbox {
         access == Access::Read && self.read_only.iter().any(|r| p.starts_with(r))
     }
 
+    /// True if the path as written (before links are followed) is inside an
+    /// added folder. A folder the user added counts with everything in it,
+    /// sub-folders that are links or junctions included, so those are not
+    /// refused just because they point somewhere else on the disk.
+    fn in_added_folder(&self, joined: &Path, access: Access) -> bool {
+        self.extra
+            .iter()
+            .any(|e| !e.file && (access == Access::Read || e.write) && under(joined, &e.path))
+    }
+
+    /// A relative path the model gives is looked up in the project folder
+    /// first; if nothing is there, in the added folders (models often list an
+    /// added folder and then name what's in it relative to that folder).
+    fn locate(&self, input: &str) -> Result<PathBuf> {
+        let joined = self.join(input)?;
+        let trimmed = input.trim();
+        if joined.exists() || trimmed.is_empty() || Path::new(trimmed).is_absolute() {
+            return Ok(joined);
+        }
+        let rel = match joined.strip_prefix(&self.root) {
+            Ok(r) => r.to_path_buf(),
+            Err(_) => return Ok(joined),
+        };
+        for e in self.extra.iter().filter(|e| !e.file) {
+            let candidate = e.path.join(&rel);
+            if candidate.exists() {
+                return Ok(candidate);
+            }
+        }
+        Ok(joined)
+    }
+
     /// Resolves a path that must already exist.
     pub fn resolve_existing(&self, input: &str, access: Access) -> Result<PathBuf> {
-        let joined = self.join(input)?;
+        let joined = self.locate(input)?;
         let canon = dunce::canonicalize(&joined).map_err(|e| anyhow!("{input}: {e}"))?;
-        if !self.allowed(&canon, access) {
+        if !self.allowed(&canon, access) && !self.in_added_folder(&joined, access) {
             bail!("access denied: {input} is outside the project folder{}", self.denied_hint());
         }
         Ok(canon)
@@ -91,10 +148,11 @@ impl Sandbox {
     /// existing ancestor is canonicalized (following any symlinks) and must be
     /// inside the project; the remaining components may not contain `..`.
     pub fn resolve_for_write(&self, input: &str) -> Result<PathBuf> {
-        let joined = self.join(input)?;
+        let joined = self.locate(input)?;
+        let lexical_ok = self.in_added_folder(&joined, Access::Write);
         if joined.exists() {
             let canon = dunce::canonicalize(&joined).map_err(|e| anyhow!("{input}: {e}"))?;
-            if !self.allowed(&canon, Access::Write) {
+            if !self.allowed(&canon, Access::Write) && !lexical_ok {
                 bail!("access denied: {input} is outside the project folder{}", self.denied_hint());
             }
             if canon.is_dir() {
@@ -117,13 +175,13 @@ impl Sandbox {
             }
         }
         let mut canon = dunce::canonicalize(existing).map_err(|e| anyhow!("{input}: {e}"))?;
-        if !self.allowed(&canon, Access::Write) {
+        if !self.allowed(&canon, Access::Write) && !lexical_ok {
             bail!("access denied: {input} is outside the project folder{}", self.denied_hint());
         }
         for part in rest.iter().rev() {
             canon.push(part);
         }
-        if !self.allowed(&canon, Access::Write) {
+        if !self.allowed(&canon, Access::Write) && !lexical_ok {
             bail!("access denied: {input} is outside the project folder{}", self.denied_hint());
         }
         Ok(canon)
@@ -187,6 +245,9 @@ impl Sandbox {
     pub fn contains_lexical(&self, input: &str) -> bool {
         match self.join(input) {
             Ok(p) => {
+                if self.in_added_folder(&p, Access::Write) {
+                    return true;
+                }
                 // Canonical form of the deepest part that exists (follows
                 // symlinks and, on Windows, short 8.3 names like RUNNER~1).
                 let p = canonical_prefix(&p);
@@ -338,6 +399,111 @@ mod tests {
         // Escapes through ".." from an added folder are still caught.
         assert!(sb.resolve_existing(&format!("{}/../secret.txt", s(docs.clone())), Access::Read).is_err());
         assert!(sb.resolve_for_write(&format!("{}/../escape.txt", s(notes.clone()))).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn added_folders_include_everything_inside() {
+        use crate::db::ExtraPath;
+        let base = tmp("deep");
+        let proj = base.join("proj");
+        let docs = base.join("docs");
+        let notes = base.join("notes");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(docs.join("a/b/c")).unwrap();
+        std::fs::create_dir_all(notes.join("x/y")).unwrap();
+        std::fs::write(docs.join("a/b/c/deep.md"), "d").unwrap();
+        std::fs::write(notes.join("x/y/n.md"), "n").unwrap();
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        let sb = Sandbox::new(&proj, &[]).unwrap().with_extra(&[
+            ExtraPath {
+                path: s(docs.clone()),
+                write: false,
+            },
+            ExtraPath {
+                path: s(notes.clone()),
+                write: true,
+            },
+        ]);
+        // Sub-folders at any depth can be listed and read.
+        assert!(
+            sb.resolve_existing(&s(docs.join("a")), Access::Read)
+                .is_ok()
+        );
+        assert!(
+            sb.resolve_existing(&s(docs.join("a/b/c")), Access::Read)
+                .is_ok()
+        );
+        assert!(
+            sb.resolve_existing(&s(docs.join("a/b/c/deep.md")), Access::Read)
+                .is_ok()
+        );
+        // ...and changed, created and made in a writable folder.
+        assert!(
+            sb.resolve_existing(&s(notes.join("x/y/n.md")), Access::Write)
+                .is_ok()
+        );
+        assert!(sb.resolve_for_write(&s(notes.join("x/y/n.md"))).is_ok());
+        assert!(sb.resolve_for_write(&s(notes.join("x/y/z/new.md"))).is_ok());
+        assert!(sb.contains_lexical(&s(notes.join("x/y"))));
+        // A path relative to an added folder is found there when the project
+        // has nothing by that name.
+        let found = sb.resolve_existing("a/b/c/deep.md", Access::Read).unwrap();
+        assert!(found.ends_with("docs/a/b/c/deep.md"), "{found:?}");
+        let found = sb.resolve_for_write("x/y/n.md").unwrap();
+        assert!(found.ends_with("notes/x/y/n.md"), "{found:?}");
+        // New files with a relative path still go to the project folder.
+        assert!(
+            sb.resolve_for_write("x/new.md")
+                .unwrap()
+                .starts_with(&sb.root)
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_folders_inside_an_added_folder_count() {
+        use crate::db::ExtraPath;
+        let base = tmp("exlink");
+        let proj = base.join("proj");
+        let docs = base.join("docs");
+        let elsewhere = base.join("elsewhere");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(elsewhere.join("sub")).unwrap();
+        std::fs::write(elsewhere.join("sub/e.md"), "e").unwrap();
+        std::fs::write(base.join("secret.txt"), "s").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, docs.join("linked")).unwrap();
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        let sb = Sandbox::new(&proj, &[]).unwrap().with_extra(&[ExtraPath {
+            path: s(docs.clone()),
+            write: false,
+        }]);
+        assert!(
+            sb.resolve_existing(&s(docs.join("linked/sub/e.md")), Access::Read)
+                .is_ok()
+        );
+        assert!(
+            sb.resolve_existing(&s(docs.join("linked/sub/e.md")), Access::Write)
+                .is_err()
+        );
+        assert!(
+            sb.resolve_for_write(&s(docs.join("linked/new.md")))
+                .is_err()
+        );
+        // Going up out of the link is still outside.
+        assert!(
+            sb.resolve_existing(
+                &format!("{}/linked/../../secret.txt", s(docs.clone())),
+                Access::Read
+            )
+            .is_err()
+        );
+        assert!(
+            sb.resolve_existing(&s(elsewhere.join("sub/e.md")), Access::Read)
+                .is_err()
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

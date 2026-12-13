@@ -3180,7 +3180,7 @@ async fn projects_take_extra_folders_and_files() {
     let project: relay::db::Project =
         serde_json::from_value(h.get(&format!("/projects/{id}")).await["project"].clone()).expect("project");
     let prompt = relay::agent::build_system_prompt(&h.dir.join("none.md"), &project, &proj, &[]).await;
-    assert!(prompt.contains("(folder, can read and change)"), "{prompt}");
+    assert!(prompt.contains("(folder, with every file and sub-folder inside it, can read and change)"), "{prompt}");
     assert!(prompt.contains("(file, read only)"), "{prompt}");
 
     // Files in an added folder can be downloaded like project files.

@@ -2704,14 +2704,14 @@ pub async fn build_system_prompt(
 /// The folders and files the user added to a project, for the system prompt.
 fn extra_paths_prompt(paths: &[crate::db::ExtraPath]) -> String {
     let mut s = String::from(
-        "- Also added to this project (use these full paths with the file tools):\n",
+        "- Also added to this project (use full paths that start with these with the file tools):\n",
     );
     for e in paths {
         let p = Path::new(e.path.trim());
         let what = if p.is_file() {
             "file"
         } else if p.is_dir() {
-            "folder"
+            "folder, with every file and sub-folder inside it"
         } else {
             "missing: it no longer exists"
         };
