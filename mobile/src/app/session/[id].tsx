@@ -722,6 +722,8 @@ const TOOL_ACTIVITY: Record<string, string> = {
   run_command: 'Running a command…',
   read_file: 'Reading files…',
   list_dir: 'Looking through files…',
+  search_files: 'Searching the code…',
+  remember: 'Saving a note…',
   write_file: 'Writing a file…',
   edit_file: 'Editing a file…',
   web_search: 'Searching the web…',

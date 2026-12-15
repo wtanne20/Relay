@@ -2,8 +2,10 @@
 //! [`sandbox::Sandbox`]; skill folders are additionally readable.
 
 pub mod custom;
+pub mod edit;
 pub mod guard;
 pub mod sandbox;
+pub mod search;
 
 use std::path::Path;
 use std::process::Stdio;
@@ -75,13 +77,15 @@ pub fn catalog() -> Vec<(&'static str, &'static str)> {
     vec![
         ("list_dir", "List folders and files"),
         ("read_file", "Read files"),
+        ("search_files", "Search the code and find files by name"),
         ("write_file", "Create or overwrite files"),
         ("edit_file", "Edit parts of files"),
-        ("run_command", "Run PowerShell commands"),
+        ("run_command", "Run commands (PowerShell on Windows, sh on Linux)"),
         ("web_search", "Search the web"),
         ("fetch_url", "Read web pages"),
         ("search_documents", "Search your documents (folders you made searchable)"),
         ("notify", "Send you notifications: progress, questions with quick replies, done"),
+        ("remember", "Save notes about a project for later chats"),
     ]
 }
 
@@ -93,6 +97,9 @@ pub fn builtin_definitions(name: &str) -> Vec<Value> {
     }
     if name == crate::notify::TOOL_NAME {
         return vec![crate::notify::definition()];
+    }
+    if name == crate::agent::memory::TOOL_NAME {
+        return vec![crate::agent::memory::definition()];
     }
     all_definitions()
         .as_array()
@@ -160,6 +167,14 @@ pub async fn execute_web(name: &str, arguments: &str, search_key: &str) -> ToolO
 }
 
 fn all_definitions() -> Value {
+    let mut all = file_definitions();
+    if let Some(a) = all.as_array_mut() {
+        a.insert(2, search::definition());
+    }
+    all
+}
+
+fn file_definitions() -> Value {
     json!([
         {
             "type": "function",
@@ -179,7 +194,7 @@ fn all_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read a UTF-8 text file. Long files are truncated; use start_line/end_line (1-based, inclusive) to read a range. Also used to read SKILL.md files listed in the system prompt.",
+                "description": "Read a UTF-8 text file. Each line starts with its line number and a tab; the numbers are not part of the file, so never copy them into edit_file. Long files are truncated; use start_line/end_line (1-based, inclusive) to read a range, e.g. around a line search_files found. Also used to read SKILL.md files listed in the system prompt.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -210,13 +225,14 @@ fn all_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "Replace one exact occurrence of old_text with new_text in a file. Fails if old_text is not found or appears more than once; include enough surrounding context to make it unique.",
+                "description": "Replace one occurrence of old_text with new_text in a file. Copy old_text from read_file's output (without the line numbers), with a few lines of context so it is unique. If it isn't found, the error shows the closest lines to copy from.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "File path relative to the project root."},
                         "old_text": {"type": "string", "description": "Exact text to replace, including whitespace."},
-                        "new_text": {"type": "string", "description": "Replacement text."}
+                        "new_text": {"type": "string", "description": "Replacement text."},
+                        "replace_all": {"type": "boolean", "description": "Replace every occurrence instead of exactly one (e.g. to rename something in one file). Default false."}
                     },
                     "required": ["path", "old_text", "new_text"]
                 }
@@ -226,11 +242,11 @@ fn all_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "run_command",
-                "description": "Run a PowerShell command in the project folder and return its exit code, stdout and stderr (truncated to 20,000 characters). Non-interactive: commands waiting for input will time out.",
+                "description": "Run a shell command in the project folder (the shell is named in the system prompt) and return its exit code, stdout and stderr (truncated to 20,000 characters). Use it to build, test and run things; to find text or files, use search_files instead. Non-interactive: commands waiting for input will time out.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "description": "The PowerShell command line to run."},
+                        "command": {"type": "string", "description": "The command line to run."},
                         "timeout_seconds": {"type": "integer", "description": "Kill the command after this many seconds (default set in Relay settings)."}
                     },
                     "required": ["command"]
@@ -288,6 +304,7 @@ pub async fn execute(
     let result = match name {
         "list_dir" => list_dir(ctx, &args).await,
         "read_file" => read_file(ctx, &args).await,
+        "search_files" => search_files(ctx, &args).await,
         "write_file" => write_file(ctx, &args).await,
         "edit_file" => edit_file(ctx, &args).await,
         "run_command" => return run_command(ctx, &args, cancel).await,
@@ -354,6 +371,12 @@ async fn read_file(ctx: &ToolContext, args: &Value) -> Result<String> {
         bail!("{input} looks like a binary file ({} bytes)", bytes.len());
     }
     let text = String::from_utf8_lossy(&bytes);
+    Ok(read_body(&text, args))
+}
+
+/// read_file's reply for a file's text: numbered lines (or the text as it
+/// is, with `raw`), the asked range, capped. Also used for files on a linked computer.
+pub fn read_body(text: &str, args: &Value) -> String {
     let start = args
         .get("start_line")
         .and_then(Value::as_u64)
@@ -362,24 +385,27 @@ async fn read_file(ctx: &ToolContext, args: &Value) -> Result<String> {
         .get("end_line")
         .and_then(Value::as_u64)
         .map(|n| n as usize);
-    let body = if start.is_some() || end.is_some() {
-        let s = start.unwrap_or(1);
-        let lines: Vec<&str> = text.lines().collect();
-        let e = end.unwrap_or(lines.len()).min(lines.len());
-        if s > lines.len() {
-            return Ok(format!("(file has {} lines)", lines.len()));
-        }
-        let mut out = format!("[lines {s}-{e} of {}]\n", lines.len());
-        out.push_str(&lines[s - 1..e.max(s - 1)].join("\n"));
-        out
+    // Relay's own reads (a task leader's briefs and checks) want the text
+    // as it is, without line numbers.
+    let raw = args.get("raw").and_then(Value::as_bool).unwrap_or(false);
+    let body = if raw && start.is_none() && end.is_none() {
+        text.to_string()
     } else {
-        text.into_owned()
+        edit::format_read(text, start, end)
     };
-    Ok(truncate_head(
+    truncate_head(
         &body,
         MAX_READ_CHARS,
         "use start_line/end_line to read the rest",
-    ))
+    )
+}
+
+async fn search_files(ctx: &ToolContext, args: &Value) -> Result<String> {
+    let parsed = search::SearchArgs::parse(args)?;
+    let sandbox = ctx.sandbox.clone();
+    tokio::task::spawn_blocking(move || search::search(&sandbox, &parsed))
+        .await
+        .map_err(|e| anyhow!("search failed: {e}"))?
 }
 
 async fn write_file(ctx: &ToolContext, args: &Value) -> Result<String> {
@@ -403,32 +429,25 @@ async fn edit_file(ctx: &ToolContext, args: &Value) -> Result<String> {
     let input = str_arg(args, "path")?;
     let old_text = str_arg(args, "old_text")?;
     let new_text = str_arg(args, "new_text")?;
-    if old_text.is_empty() {
-        bail!("old_text must not be empty");
-    }
+    let all = args.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
     let path = ctx.sandbox.resolve_existing(input, Access::Write)?;
     let original = tokio::fs::read_to_string(&path).await?;
-    // Models often send \n while Windows files use \r\n; try both.
-    let (text, old, new) = if original.contains(old_text) {
-        (original.clone(), old_text.to_string(), new_text.to_string())
-    } else if original.contains("\r\n") && !old_text.contains("\r\n") {
-        (
-            original.clone(),
-            old_text.replace('\n', "\r\n"),
-            new_text.replace('\n', "\r\n"),
-        )
-    } else {
-        (original.clone(), old_text.to_string(), new_text.to_string())
-    };
-    let count = text.matches(&old).count();
-    match count {
-        0 => bail!("old_text not found in {input}"),
-        1 => {}
-        n => bail!("old_text appears {n} times in {input}; include more context so it is unique"),
+    let applied = edit::apply(&original, old_text, new_text, all)
+        .map_err(|e| anyhow!("{input}: {e}"))?;
+    tokio::fs::write(&path, &applied.text).await?;
+    Ok(edit_reply(&ctx.sandbox.display(&path), &applied))
+}
+
+/// "edited src/main.rs", with how many places and any forgiven mismatch.
+pub fn edit_reply(path: &str, a: &edit::Applied) -> String {
+    let mut s = format!("edited {path}");
+    if a.replaced > 1 {
+        s.push_str(&format!(" ({} places)", a.replaced));
     }
-    let updated = text.replacen(&old, &new, 1);
-    tokio::fs::write(&path, &updated).await?;
-    Ok(format!("edited {}", ctx.sandbox.display(&path)))
+    if let Some(n) = a.note {
+        s.push_str(&format!(" ({n}; read the changed lines back if unsure)"));
+    }
+    s
 }
 
 async fn run_command(ctx: &ToolContext, args: &Value, cancel: &CancellationToken) -> ToolOutput {
@@ -679,7 +698,7 @@ mod tests {
     #[test]
     fn definitions_follow_toggles() {
         let mut t = crate::config::ToolToggles::default();
-        assert_eq!(definitions(&t).as_array().map(Vec::len), Some(7));
+        assert_eq!(definitions(&t).as_array().map(Vec::len), Some(8));
         assert_eq!(web_definitions(&t).as_array().map(Vec::len), Some(2));
         t.run_command = false;
         t.write_file = false;
@@ -692,7 +711,7 @@ mod tests {
             .iter()
             .map(|d| d["function"]["name"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(names, ["list_dir", "read_file", "edit_file"]);
+        assert_eq!(names, ["list_dir", "read_file", "search_files", "edit_file"]);
     }
 
     async fn call(ctx: &ToolContext, name: &str, args: Value) -> ToolOutput {
@@ -710,14 +729,14 @@ mod tests {
         .await;
         assert!(!w.is_error, "{}", w.content);
         let r = call(&ctx, "read_file", json!({"path": "src/hello.txt"})).await;
-        assert_eq!(r.content, "hi\nthere\n");
+        assert_eq!(r.content, "   1\thi\n   2\tthere\n");
         let r = call(
             &ctx,
             "read_file",
             json!({"path": "src/hello.txt", "start_line": 2, "end_line": 2}),
         )
         .await;
-        assert!(r.content.ends_with("there"), "{}", r.content);
+        assert!(r.content.ends_with("   2\tthere\n"), "{}", r.content);
         let l = call(&ctx, "list_dir", json!({"path": "."})).await;
         assert!(l.content.contains("src/"), "{}", l.content);
         let e = call(

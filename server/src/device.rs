@@ -249,6 +249,7 @@ pub fn host_app(cfg: HostConfig) -> Result<Router> {
         .route("/read", get(read))
         .route("/write", post(write))
         .route("/edit", post(edit))
+        .route("/search", post(search))
         .route("/run", post(run_start))
         .route("/run/{id}", get(run_status).delete(run_cancel))
         .route("/kb/status", post(kb_status))
@@ -560,6 +561,8 @@ struct EditBody {
     path: String,
     old_text: String,
     new_text: String,
+    #[serde(default)]
+    replace_all: bool,
 }
 
 async fn edit(
@@ -573,40 +576,32 @@ async fn edit(
     }
     let path = sandbox.resolve_existing(&body.path, Access::Write)?;
     let original = tokio::fs::read_to_string(&path).await?;
-    // Models often send \n while files use \r\n; try both (same as local edit).
-    let (text, old) = if original.contains(&body.old_text) {
-        (original.clone(), body.old_text.clone())
-    } else if original.contains("\r\n") && !body.old_text.contains("\r\n") {
-        (original.clone(), body.old_text.replace('\n', "\r\n"))
-    } else {
-        (original.clone(), body.old_text.clone())
-    };
-    let count = text.matches(&old).count();
-    match count {
-        0 => {
-            return Err(DeviceError::BadRequest(format!(
-                "old_text not found in {}",
-                sandbox.display(&path)
-            )))
-        }
-        1 => {}
-        n => {
-            return Err(DeviceError::Conflict(format!(
-                "old_text appears {n} times; include more context so it is unique"
-            )))
-        }
-    }
-    let new = if old != body.old_text {
-        body.new_text.replace('\n', "\r\n")
-    } else {
-        body.new_text.clone()
-    };
-    let updated = text.replacen(&old, &new, 1);
-    tokio::fs::write(&path, updated).await?;
+    // Same matching as the local edit_file (see tools::edit).
+    let applied = tools::edit::apply(&original, &body.old_text, &body.new_text, body.replace_all)
+        .map_err(|e| DeviceError::BadRequest(format!("{}: {e}", sandbox.display(&path))))?;
+    tokio::fs::write(&path, &applied.text).await?;
     Ok(Json(json!({
         "ok": true,
         "path": sandbox.display(&path),
+        "replaced": applied.replaced,
+        "note": applied.note,
     })))
+}
+
+/// search_files on this device: the same search as on the brain.
+async fn search(
+    State(st): State<HostState>,
+    headers: axum::http::HeaderMap,
+    Json(args): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let sandbox = st.sandbox_for(&headers)?;
+    let parsed = tools::search::SearchArgs::parse(&args)
+        .map_err(|e| DeviceError::BadRequest(e.to_string()))?;
+    let text = tokio::task::spawn_blocking(move || tools::search::search(&sandbox, &parsed))
+        .await
+        .map_err(|e| DeviceError::BadRequest(format!("search failed: {e}")))?
+        .map_err(|e| DeviceError::BadRequest(format!("{e:#}")))?;
+    Ok(Json(json!({ "text": text })))
 }
 
 /// The `?path=` query parameter, URL-decoded.
@@ -916,14 +911,27 @@ impl DeviceClient {
         self.call("GET", &format!("/read?path={}", urlenc(path)), None).await
     }
 
-    pub async fn read_file(&self, path: &str) -> Result<String> {
+    /// read_file on the device: numbered lines and ranges, formatted here
+    /// like the local tool (`args` holds start_line and end_line).
+    pub async fn read_file(&self, path: &str, args: &Value) -> Result<String> {
         let bytes = self.read_bytes(path).await?;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        Ok(tools::truncate_head(
-            &text,
-            tools::MAX_READ_CHARS,
-            "use start_line/end_line to read the rest",
-        ))
+        if bytes.iter().take(8000).any(|b| *b == 0) {
+            anyhow::bail!("{path} looks like a binary file ({} bytes)", bytes.len());
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        Ok(tools::read_body(&text, args))
+    }
+
+    /// search_files on the device.
+    pub async fn search(&self, args: &Value) -> Result<String> {
+        let v: Value = self.post("/search", args.clone()).await.map_err(|e| {
+            if e.to_string().contains("404") {
+                anyhow::anyhow!("this computer's Relay is too old for search_files; update Relay there, or search with run_command")
+            } else {
+                e
+            }
+        })?;
+        Ok(v.get("text").and_then(Value::as_str).unwrap_or("").to_string())
     }
 
     pub async fn write_file(&self, path: &str, content: &str) -> Result<String> {
@@ -937,17 +945,21 @@ impl DeviceClient {
         ))
     }
 
-    pub async fn edit_file(&self, path: &str, old: &str, new: &str) -> Result<String> {
+    pub async fn edit_file(&self, path: &str, old: &str, new: &str, all: bool) -> Result<String> {
         let v: Value = self
             .post(
                 "/edit",
-                json!({ "path": path, "old_text": old, "new_text": new }),
+                json!({ "path": path, "old_text": old, "new_text": new, "replace_all": all }),
             )
             .await?;
-        Ok(format!(
-            "edited {}",
-            v.get("path").and_then(Value::as_str).unwrap_or(path)
-        ))
+        let mut s = format!("edited {}", v.get("path").and_then(Value::as_str).unwrap_or(path));
+        if let Some(n) = v.get("replaced").and_then(Value::as_u64).filter(|n| *n > 1) {
+            s.push_str(&format!(" ({n} places)"));
+        }
+        if let Some(note) = v.get("note").and_then(Value::as_str) {
+            s.push_str(&format!(" ({note}; read the changed lines back if unsure)"));
+        }
+        Ok(s)
     }
 
     /// Runs a command on the device and waits for it (bounded by the

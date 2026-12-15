@@ -519,6 +519,9 @@ folder it shares (empty: the shared folder itself). The computer must be connect
 ### `PATCH /projects/{id}`
 
 All fields optional. `instructions` (max 50,000 bytes) is added to the system prompt for this project's sessions.
+`memory` replaces the notes the agent keeps with its `remember` tool (one per line, also added to the system
+prompt). `check_command` is one line Relay runs after the agent changes files; when it fails, its output goes back
+to the agent to fix (`""` turns checks off).
 
 ```json
 { "name": "Renamed", "path": "D:\\work\\my-app", "instructions": "Run npm test before finishing." }

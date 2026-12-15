@@ -41,6 +41,7 @@ export const TOOL_ICON: Record<string, IconName> = {
   edit_file: 'file-document-edit-outline',
   read_file: 'file-document-outline',
   list_dir: 'folder-outline',
+  search_files: 'text-search',
   fetch_url: 'web',
   web_search: 'magnify',
 };
@@ -51,6 +52,7 @@ export const TOOL_VERB: Record<string, string> = {
   edit_file: 'Edited',
   read_file: 'Read',
   list_dir: 'Listed',
+  search_files: 'Searched',
   fetch_url: 'Opened',
   web_search: 'Searched',
 };

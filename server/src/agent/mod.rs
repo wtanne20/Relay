@@ -4,6 +4,7 @@
 pub mod compact;
 pub mod leader;
 pub mod llm;
+pub mod memory;
 pub mod repeat;
 pub mod route;
 
@@ -315,6 +316,10 @@ pub struct AgentManager {
     /// Per chat, the newest tool result whose output is cleared from the
     /// prompt (see `compact::clear_results`).
     cleared: Mutex<HashMap<String, i64>>,
+    /// Per chat, the project map put in its system prompt: made once, so
+    /// the prompt (and llama-server's cache of it) stays the same while
+    /// the agent adds files.
+    maps: Mutex<HashMap<String, String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -361,6 +366,7 @@ impl AgentManager {
             queue_poke: tokio::sync::Notify::new(),
             delegating: Mutex::new(HashSet::new()),
             cleared: Mutex::new(HashMap::new()),
+            maps: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1246,6 +1252,21 @@ impl AgentManager {
         }
         let device = device.map(|(_, dc)| dc);
         let mut system = system;
+        // Project chats: a map of the folder, and the agent's memory tool.
+        if ctx.is_some() || device.is_some() {
+            if let Some(map) = self.project_map(&session.id, ctx.as_ref(), device.as_ref()).await {
+                system.push_str(&map);
+            }
+            if conf.agent.tools.enabled(memory::TOOL_NAME)
+                && let Some(a) = tool_defs.as_array_mut()
+            {
+                a.push(memory::definition());
+                system.push_str(memory::HINT);
+            }
+            if !project.check_command.trim().is_empty() {
+                system.push_str(&check_hint(&project.check_command));
+            }
+        }
         // The user's searchable folders work in every chat, on any computer.
         if conf.agent.tools.enabled("search_documents")
             && let Some(folders) = self.knowledge.describe().await
@@ -1333,6 +1354,10 @@ impl AgentManager {
         // only announcing isn't nudged forever).
         let mut nudges = 0;
         let mut used_tools = false;
+        // Files changed since the project's check command last ran, and
+        // how many times it has sent errors back in this run.
+        let mut changed_files = false;
+        let mut checks = 0;
         let mut pictures: HashMap<String, String> = HashMap::new();
         let steer = self.steer_slot(&session.id);
         // A model that keeps making the same call, and why the run is being
@@ -1637,6 +1662,32 @@ impl AgentManager {
             if !turn.tool_calls.is_empty() {
                 used_tools = true;
             }
+            if turn.tool_calls.is_empty()
+                && changed_files
+                && wrap_up.is_none()
+                && !cancel.is_cancelled()
+                && !project.check_command.trim().is_empty()
+            {
+                changed_files = false;
+                if let Some(failed) = self
+                    .run_check(project, ctx.as_ref(), device.as_ref(), &conf, cancel)
+                    .await
+                {
+                    if checks < MAX_CHECKS {
+                        checks += 1;
+                        tracing::info!("check command failed after the agent's changes; sending the errors back ({checks}/{MAX_CHECKS})");
+                        let note = NewMessage {
+                            role: CONTINUE_ROLE.into(),
+                            content: failed,
+                            ..Default::default()
+                        };
+                        let saved = self.save(&session.id, note).await?;
+                        self.emit(&session.id, Event::Message { message: saved });
+                        continue;
+                    }
+                    tracing::info!("check command still fails after {MAX_CHECKS} rounds; ending the run");
+                }
+            }
             if turn.tool_calls.is_empty() {
                 // A message came in while the answer was being written: carry
                 // on and answer it too, in this same run. Otherwise this is
@@ -1801,6 +1852,9 @@ impl AgentManager {
                     } else if custom.is_none() && mcp_tool.is_none() && call.name == crate::notify::TOOL_NAME {
                         // Only talks to the user, so it never asks first.
                         self.notify_call(session, project, call, cancel).await
+                    } else if custom.is_none() && mcp_tool.is_none() && call.name == memory::TOOL_NAME {
+                        // Only writes Relay's own notes, so it never asks first.
+                        self.remember_call(project, call).await
                     } else if custom.is_none() && mcp_tool.is_none() && call.name == leader::REPORT_TOOL {
                         self.report_call(session, call).await
                     } else if rule_id.is_some() {
@@ -1846,6 +1900,9 @@ impl AgentManager {
                     }
                 };
                 self.audit(session, project, call, decision, rule_id, output.is_error).await;
+                if !output.is_error && matches!(call.name.as_str(), "write_file" | "edit_file") {
+                    changed_files = true;
+                }
                 if !cancel.is_cancelled() && repeats.ran(&call.name, &call.arguments, &output.content) {
                     output.content.push_str(repeat::SAME_RESULT_NOTE);
                 }
@@ -1917,6 +1974,88 @@ impl AgentManager {
             Some((server, tool)) => self.mcp.call(server, tool, &call.arguments, cancel).await,
             None => run_tool(ctx, device, &self.knowledge, call, cancel, search_key).await,
         }
+    }
+
+    /// The remember tool: adds, changes or removes a note in the project's
+    /// memory.
+    async fn remember_call(&self, project: &Project, call: &db::ToolCall) -> tools::ToolOutput {
+        let id = project.id.clone();
+        let arguments = call.arguments.clone();
+        let result = self
+            .db
+            .call(move |c| {
+                let current = db::get_project_memory(c, &id)?;
+                let (next, reply) = memory::apply(&current, &arguments)?;
+                if next != current {
+                    db::set_project_memory(c, &id, &next)?;
+                }
+                Ok(reply)
+            })
+            .await;
+        match result {
+            Ok(reply) => tools::ToolOutput { content: reply, is_error: false },
+            Err(e) => tools::ToolOutput { content: format!("error: {e:#}"), is_error: true },
+        }
+    }
+
+    /// Runs the project's check command after the agent changed files.
+    /// Returns the note for the agent when it fails, `None` when it passes
+    /// (or couldn't run for a reason the agent can't fix).
+    async fn run_check(
+        &self,
+        project: &Project,
+        ctx: Option<&ToolContext>,
+        device: Option<&crate::device::DeviceClient>,
+        conf: &Config,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        let command = project.check_command.trim().to_string();
+        let call = db::ToolCall {
+            id: "relay-check".into(),
+            name: "run_command".into(),
+            arguments: json!({
+                "command": command,
+                "timeout_seconds": conf.agent.command_timeout_seconds.max(60),
+            })
+            .to_string(),
+        };
+        let out = run_tool(ctx, device, &self.knowledge, &call, cancel, "").await;
+        if !out.is_error || cancel.is_cancelled() {
+            return None;
+        }
+        Some(check_failed_note(&command, &out.content))
+    }
+
+    /// The project map for a chat's system prompt, made on its first run.
+    async fn project_map(
+        &self,
+        session_id: &str,
+        ctx: Option<&ToolContext>,
+        device: Option<&crate::device::DeviceClient>,
+    ) -> Option<String> {
+        if let Some(m) = lock(&self.maps).get(session_id) {
+            return Some(m.clone()).filter(|m| !m.is_empty());
+        }
+        let outline = match (ctx, device) {
+            (Some(ctx), _) => {
+                let root = ctx.sandbox.root.clone();
+                tokio::task::spawn_blocking(move || tools::search::project_map(&root))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            (None, Some(dc)) => dc.list_dir(".").await.ok().map(|listing| {
+                // "folder (n entries)" first, then one entry per line.
+                listing.lines().skip(1).map(|l| format!("{l}\n")).collect()
+            }),
+            _ => None,
+        };
+        let map = outline
+            .filter(|o: &String| !o.trim().is_empty())
+            .map(|o| format!("\n# Project folder outline (when this chat started)\n{o}"))
+            .unwrap_or_default();
+        lock(&self.maps).insert(session_id.to_string(), map.clone());
+        Some(map).filter(|m| !m.is_empty())
     }
 
     /// The notify tool: sends an update, keeps the "done" note for the end
@@ -2428,7 +2567,7 @@ async fn run_tool(
     if let Some(dc) = device
         && matches!(
             call.name.as_str(),
-            "list_dir" | "read_file" | "write_file" | "edit_file" | "run_command"
+            "list_dir" | "read_file" | "search_files" | "write_file" | "edit_file" | "run_command"
         )
     {
         return tokio::select! {
@@ -2488,11 +2627,15 @@ async fn run_on_device(
             let Some(p) = str_arg("path") else {
                 return err(anyhow::anyhow!("missing path"));
             };
-            match dc.read_file(&p).await {
+            match dc.read_file(&p, &args).await {
                 Ok(s) => ok(s),
                 Err(e) => err(e),
             }
         }
+        "search_files" => match dc.search(&args).await {
+            Ok(s) => ok(s),
+            Err(e) => err(e),
+        },
         "write_file" => {
             let (Some(p), Some(c)) = (str_arg("path"), str_arg("content")) else {
                 return err(anyhow::anyhow!("missing path or content"));
@@ -2508,7 +2651,8 @@ async fn run_on_device(
             else {
                 return err(anyhow::anyhow!("missing path, old_text or new_text"));
             };
-            match dc.edit_file(&p, &o, &n).await {
+            let all = args.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
+            match dc.edit_file(&p, &o, &n, all).await {
                 Ok(s) => ok(s),
                 Err(e) => err(e),
             }
@@ -2766,6 +2910,9 @@ async fn system_prompt_with(
         s.push_str(project.instructions.trim());
         s.push('\n');
     }
+    if let Some(section) = memory::prompt_section(&project.memory) {
+        s.push_str(&section);
+    }
     if let Some(section) = skills::prompt_section(found) {
         s.push('\n');
         s.push_str(&section);
@@ -2831,6 +2978,34 @@ fn wrap_up_prompt(why: &str, worker: bool) -> String {
 /// How many times one run is carried on after a reply that only announced
 /// its next step.
 const MAX_NUDGES: usize = 6;
+
+/// Times one run sends a failing check back to the agent before giving up.
+const MAX_CHECKS: usize = 3;
+/// Most check output sent back to the agent.
+const CHECK_OUTPUT: usize = 6000;
+
+/// Tells the agent about the project's check command.
+fn check_hint(command: &str) -> String {
+    format!(
+        "\n# Checks\nAfter you change files, Relay runs this project's check command (`{}`) when you finish, and sends you any errors to fix before the task ends.\n",
+        command.trim()
+    )
+}
+
+/// The note sent back when the check command fails: its output's tail,
+/// where compilers and test runners put the summary.
+pub fn check_failed_note(command: &str, output: &str) -> String {
+    let tail = if output.chars().count() > CHECK_OUTPUT {
+        let skip = output.chars().count() - CHECK_OUTPUT;
+        format!("…{}", output.chars().skip(skip).collect::<String>())
+    } else {
+        output.to_string()
+    };
+    format!(
+        "(Relay) Checks failed: after your changes, Relay ran the project's check command `{command}` and it failed. Fix the problems it reports, then finish. If a failure has nothing to do with your changes, say so instead of changing unrelated code.\n\n```\n{}\n```",
+        tail.trim()
+    )
+}
 /// The note that carries such a reply on.
 const NUDGE_PROMPT: &str = "(Relay) You said what you'll do next but didn't do it, so the task stopped. Carry on now: make the tool calls instead of describing them, and keep going until the task is finished. If it is already finished, or you need something from the user, say so plainly instead.";
 

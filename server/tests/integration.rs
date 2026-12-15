@@ -475,6 +475,8 @@ async fn system_prompt_includes_agents_md_and_skills() {
         device_id: None,
         created_at: String::new(),
         extra_paths: Vec::new(),
+        memory: "- Build with make".into(),
+        check_command: String::new(),
     };
     let skills = relay::skills::discover(&[dir.join("skills")]);
     let s = relay::agent::build_system_prompt(
@@ -488,6 +490,7 @@ async fn system_prompt_includes_agents_md_and_skills() {
     assert!(s.contains("Run tests with cargo test."));
     assert!(s.contains("- pdf: Read PDFs (path: "));
     assert!(s.contains("Prefer small commits."));
+    assert!(s.contains("# Project memory\n") && s.contains("- Build with make"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -533,7 +536,7 @@ async fn settings_skills_and_approvals() {
     let s = h.get("/settings").await;
     assert_eq!(s["settings"]["agent"]["max_steps"], 100);
     assert_eq!(s["settings"]["sampling"]["temperature"], 0.6);
-    assert_eq!(s["tools"].as_array().map(Vec::len), Some(9));
+    assert_eq!(s["tools"].as_array().map(Vec::len), Some(11));
     assert!(
         s["settings"].get("token").is_none(),
         "token must not be exposed"
@@ -2330,13 +2333,13 @@ async fn messages_sent_while_the_agent_works_steer_it() {
 async fn custom_tools_are_added_edited_and_run_as_quoted_commands() {
     let h = Harness::start().await;
     let tools = h.get("/tools").await;
-    assert_eq!(tools["builtin"].as_array().map(Vec::len), Some(9));
+    assert_eq!(tools["builtin"].as_array().map(Vec::len), Some(11));
     assert_eq!(tools["custom"], json!([]));
-    let run = &tools["builtin"].as_array().expect("builtin")[4];
+    let run = &tools["builtin"].as_array().expect("builtin")[5];
     assert_eq!(run["name"], "run_command");
     assert_eq!(run["definitions"][0]["function"]["name"], "run_command");
     assert_eq!(
-        tools["builtin"][7]["definitions"].as_array().map(Vec::len),
+        tools["builtin"][8]["definitions"].as_array().map(Vec::len),
         Some(2),
         "search_documents comes with read_document"
     );
@@ -3202,4 +3205,76 @@ async fn projects_take_extra_folders_and_files() {
     let (s, v) = patch(json!({"extra_paths": []})).await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["project"]["extra_paths"], json!([]));
+}
+
+#[tokio::test]
+async fn memory_and_check_command_help_the_agent() {
+    let h = Harness::start().await;
+    let dir = h.dir.join("smarter");
+    std::fs::create_dir_all(dir.join("src")).expect("mkdir");
+    std::fs::write(dir.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }\n").expect("write");
+    let (_, v) = h.post("/projects", json!({"path": dir.to_string_lossy()})).await;
+    let pid = v["project"]["id"].as_str().expect("id").to_string();
+    let (_, v) = h.post(&format!("/projects/{pid}/sessions"), json!({})).await;
+    let sid = v["session"]["id"].as_str().expect("id").to_string();
+    let mut ws = h.ws(&sid).await;
+    assert_eq!(ws.next().await["type"], "hello");
+    let prompt_path = format!("/sessions/{sid}/prompt");
+    let prompt = |text: &str| h.post(&prompt_path, json!({ "content": text }));
+
+    // --- search_files finds code without a command ---
+    let (st, _) = prompt(r#"tool:search_files {"pattern":"fn answer"}"#).await;
+    assert_eq!(st, 202);
+    let result = ws.until_type("tool_result").await;
+    assert_eq!(result["is_error"], false, "{result}");
+    assert!(result["content"].as_str().unwrap_or("").contains("src/lib.rs:1: pub fn answer"), "{result}");
+    ws.until_status(&["done", "error", "stopped"]).await;
+
+    // --- remember saves to the project's memory ---
+    let (st, _) = prompt(r#"tool:remember {"note":"Run tests with: cargo test"}"#).await;
+    assert_eq!(st, 202);
+    let result = ws.until_type("tool_result").await;
+    assert_eq!(result["content"], "saved to the project memory", "{result}");
+    ws.until_status(&["done", "error", "stopped"]).await;
+    let p = h.get(&format!("/projects/{pid}")).await;
+    assert_eq!(p["project"]["memory"], "- Run tests with: cargo test", "{p}");
+    // The user can edit it, and set a check command.
+    let (st, v) = h
+        .req(
+            reqwest::Method::PATCH,
+            &format!("/projects/{pid}"),
+            Some(json!({"memory": "- Run tests with: make test", "check_command": "echo broken build; exit 3"})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["project"]["check_command"], "echo broken build; exit 3");
+    let (st, _) = h
+        .req(reqwest::Method::PATCH, &format!("/projects/{pid}"), Some(json!({"check_command": "a\nb"})))
+        .await;
+    assert_eq!(st, 400);
+
+    // --- a failing check after a change goes back to the agent ---
+    let (st, _) = prompt("make hello.txt").await;
+    assert_eq!(st, 202);
+    ws.until_status(&["done", "error", "stopped"]).await;
+    let msgs = h.get(&format!("/sessions/{sid}/messages")).await["messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let checks: Vec<&Value> = msgs.iter().filter(|m| m["role"] == "continue").collect();
+    assert_eq!(checks.len(), 1, "{msgs:?}");
+    let note = checks[0]["content"].as_str().unwrap_or("");
+    assert!(note.starts_with("(Relay) Checks failed") && note.contains("broken build"), "{note}");
+
+    // --- a passing check adds nothing ---
+    h.req(reqwest::Method::PATCH, &format!("/projects/{pid}"), Some(json!({"check_command": "exit 0"})))
+        .await;
+    let (st, _) = prompt("make hello.txt again").await;
+    assert_eq!(st, 202);
+    ws.until_status(&["done", "error", "stopped"]).await;
+    let msgs = h.get(&format!("/sessions/{sid}/messages")).await["messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(msgs.iter().filter(|m| m["role"] == "continue").count(), 1);
 }

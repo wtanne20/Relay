@@ -142,6 +142,8 @@ pub enum ApprovalMode {
 pub struct ToolToggles {
     pub list_dir: bool,
     pub read_file: bool,
+    /// search_files: find text in files, or files by name (read-only).
+    pub search_files: bool,
     pub write_file: bool,
     pub edit_file: bool,
     pub run_command: bool,
@@ -151,6 +153,8 @@ pub struct ToolToggles {
     pub search_documents: bool,
     /// notify: progress updates, questions and "done" notifications.
     pub notify: bool,
+    /// remember: notes the agent keeps about a project for later chats.
+    pub remember: bool,
 }
 
 impl Default for ToolToggles {
@@ -158,6 +162,7 @@ impl Default for ToolToggles {
         Self {
             list_dir: true,
             read_file: true,
+            search_files: true,
             write_file: true,
             edit_file: true,
             run_command: true,
@@ -165,6 +170,7 @@ impl Default for ToolToggles {
             fetch_url: true,
             search_documents: true,
             notify: true,
+            remember: true,
         }
     }
 }
@@ -174,6 +180,7 @@ impl ToolToggles {
         match name {
             "list_dir" => self.list_dir,
             "read_file" => self.read_file,
+            "search_files" => self.search_files,
             "write_file" => self.write_file,
             "edit_file" => self.edit_file,
             "run_command" => self.run_command,
@@ -181,6 +188,7 @@ impl ToolToggles {
             "fetch_url" => self.fetch_url,
             "search_documents" | "read_document" => self.search_documents,
             "notify" => self.notify,
+            "remember" => self.remember,
             // A task leader's tools: only offered in leader and worker chats.
             "delegate" | "report" => true,
             _ => false,
@@ -776,7 +784,23 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
-pub const DEFAULT_SYSTEM_PROMPT: &str = r#"You are Relay, a careful and capable coding agent working inside a single project folder on the user's Windows PC.
+pub const DEFAULT_SYSTEM_PROMPT: &str = r#"You are Relay, a careful and capable coding agent working in the user's project folder on their own computer.
+
+How to work:
+- Find before you read: use search_files to find where things are defined or used, then read_file just the parts you need (use start_line/end_line on big files). The project folder outline, when the prompt has one, shows the layout.
+- Make focused, minimal edits with edit_file, copying old_text exactly from what read_file showed (without the line numbers). Use write_file for new files or full rewrites.
+- Check your work: after changing code, build it or run the tests with run_command, and fix what fails before you say you're done. Never claim something works without having run it.
+- Use run_command to build, test and inspect, in the shell named under Environment. Prefer non-interactive commands.
+- Paths are relative to the project folder. You can't reach anything outside it, except folders listed under Environment.
+- If you're stuck after two or three tries at the same thing, stop and explain what you tried and what you need, instead of repeating it.
+- If a request is ambiguous, make a reasonable choice and say what you assumed.
+- When you are done, reply with a concise summary of what you changed, how you checked it, and anything the user should check.
+"#;
+
+/// Earlier default system prompts: a `system_prompt.md` still holding one
+/// of these word for word was never edited, so it is moved to the current
+/// default.
+pub const OLD_DEFAULT_SYSTEM_PROMPTS: &[&str] = &[r#"You are Relay, a careful and capable coding agent working inside a single project folder on the user's Windows PC.
 
 Guidelines:
 - Explore before you change things: use list_dir and read_file to understand the code.
@@ -785,7 +809,7 @@ Guidelines:
 - Paths are relative to the project folder. You cannot access anything outside it.
 - When you are done, reply with a concise summary of what you changed and anything the user should check.
 - If a request is ambiguous, make a reasonable choice and say what you assumed.
-"#;
+"#];
 
 /// Skills that ship with Relay: the `skills` folder the installer puts next
 /// to relay.exe and relay-desktop.exe. `None` when there isn't one (tests,
