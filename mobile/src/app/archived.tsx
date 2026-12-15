@@ -175,7 +175,7 @@ export default function ArchivedScreen() {
 const styles = StyleSheet.create({
   content: { padding: space.lg, gap: space.md },
   section: { color: m3.onSurfaceVariant, marginTop: space.sm, marginLeft: space.xs },
-  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.lg, overflow: 'hidden' },
+  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.group, overflow: 'hidden' },
   divider: { height: 1, backgroundColor: m3.outlineVariant, marginLeft: 56 },
   row: { flexDirection: 'row', alignItems: 'center', paddingRight: space.xs },
   item: {
