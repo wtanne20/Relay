@@ -27,6 +27,7 @@ import type { BuiltinTool, CustomTool, ToolDefinition, ToolsResponse } from '../
 const TOOL_ICONS: Record<string, IconName> = {
   list_dir: 'folder-outline',
   read_file: 'file-document-outline',
+  search_files: 'text-search',
   write_file: 'file-plus-outline',
   edit_file: 'file-edit-outline',
   run_command: 'console',
@@ -34,6 +35,7 @@ const TOOL_ICONS: Record<string, IconName> = {
   fetch_url: 'web',
   search_documents: 'file-search-outline',
   notify: 'bell-ring-outline',
+  remember: 'brain',
 };
 
 const EMPTY_TOOL: CustomTool = {

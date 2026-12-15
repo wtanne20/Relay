@@ -1123,7 +1123,7 @@ impl AgentManager {
         let mut budget = BRIEF_FILE_BUDGET;
         if problems.is_empty() {
             for f in &brief.files {
-                let out = self.place_tool(&place, &tool_call("read_file", json!({"path": f})), cancel).await;
+                let out = self.place_tool(&place, &tool_call("read_file", json!({"path": f, "raw": true})), cancel).await;
                 if out.is_error {
                     problems.push(format!(
                         "files: can't read \"{f}\" ({}). List only files that exist; the worker can create new ones.",
@@ -1233,7 +1233,7 @@ impl AgentManager {
         let mut checks = Vec::new();
         for c in &brief.done_when {
             let call = match c.kind.as_str() {
-                "file_exists" | "file_contains" => tool_call("read_file", json!({"path": c.path})),
+                "file_exists" | "file_contains" => tool_call("read_file", json!({"path": c.path, "raw": true})),
                 _ => tool_call("run_command", json!({"command": c.command})),
             };
             let out = self.place_tool(&place, &call, cancel).await;
@@ -1253,7 +1253,7 @@ impl AgentManager {
             self.update_and_emit(&id, "verifying").await;
             let mut shown = Vec::new();
             for f in report.iter().flat_map(|r| r.changed_files.iter()).take(VERIFY_FILES) {
-                let out = self.place_tool(&place, &tool_call("read_file", json!({"path": f})), cancel).await;
+                let out = self.place_tool(&place, &tool_call("read_file", json!({"path": f, "raw": true})), cancel).await;
                 if !out.is_error {
                     shown.push((f.clone(), clip(&out.content, VERIFY_FILE_CHARS)));
                 }

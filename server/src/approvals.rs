@@ -651,6 +651,8 @@ mod tests {
             device_id: None,
             archived: false,
             extra_paths: Vec::new(),
+            memory: String::new(),
+            check_command: String::new(),
         }
     }
 

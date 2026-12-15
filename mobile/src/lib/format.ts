@@ -89,6 +89,17 @@ export function toolSummary(call: ToolCall, result: Message | undefined, running
       return `${pending ? 'Reading' : 'Read'} ${shorten(basename(path))}${result?.is_error ? ' — failed' : ''}`;
     case 'list_dir':
       return `${pending ? 'Listing' : 'Listed'} ${pathLabel(path)}${result?.is_error ? ' — failed' : ''}`;
+    case 'search_files': {
+      const what = typeof a.pattern === 'string' && a.pattern ? `“${shorten(a.pattern)}”` : shorten(String(a.glob ?? 'files'));
+      const found = result && !result.is_error ? ` — ${(result.content.split('\n', 1)[0] ?? '').replace(/ \(.*$/, '')}` : '';
+      return `${pending ? 'Searching the code for' : 'Searched the code for'} ${what}${result?.is_error ? ' — failed' : found}`;
+    }
+    case 'remember': {
+      const note = shorten(typeof a.note === 'string' ? a.note : '');
+      if (result?.is_error) return `Couldn't save to memory: ${note}`;
+      if (!note && typeof a.replaces === 'string') return `Removed from the project memory: ${shorten(a.replaces)}`;
+      return `${pending ? 'Remembering' : 'Remembered'}: ${note}`;
+    }
     case 'notify': {
       const msg = shorten(typeof a.message === 'string' ? a.message : '');
       const asks = a.kind === 'question' || (Array.isArray(a.replies) && a.replies.length > 0);
@@ -126,6 +137,7 @@ const GROUPED: Record<string, { doing: string; done: string; one: string; many: 
   read_file: { doing: 'Reading', done: 'Read', one: 'file', many: 'files' },
   read_document: { doing: 'Reading', done: 'Read', one: 'document', many: 'documents' },
   list_dir: { doing: 'Listing', done: 'Listed', one: 'folder', many: 'folders' },
+  search_files: { doing: 'Searching the code', done: 'Searched the code', one: 'time', many: 'times' },
   fetch_url: { doing: 'Reading', done: 'Read', one: 'web page', many: 'web pages' },
   web_search: { doing: 'Searching the web', done: 'Searched the web', one: 'time', many: 'times' },
   search_documents: { doing: 'Searching your documents', done: 'Searched your documents', one: 'time', many: 'times' },
@@ -156,6 +168,8 @@ export function stepLabel(call: ToolCall): string {
     case 'web_search':
     case 'search_documents':
       return `“${shorten(str('query'))}”`;
+    case 'search_files':
+      return str('pattern') ? `“${shorten(str('pattern'))}”` : shorten(str('glob'));
     case 'run_command':
       return shorten(str('command'));
     default: {

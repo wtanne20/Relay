@@ -53,7 +53,11 @@ pub async fn build_app(cfg: LoadedConfig) -> Result<(axum::Router, AppState)> {
     std::fs::create_dir_all(cfg.data_dir.join("skills")).context("creating skills folder")?;
     std::fs::create_dir_all(cfg.data_dir.join("models")).context("creating models folder")?;
     let prompt = cfg.system_prompt_path();
-    if !prompt.exists() {
+    let unedited = std::fs::read_to_string(&prompt).is_ok_and(|text| {
+        let text = text.replace("\r\n", "\n");
+        crate::config::OLD_DEFAULT_SYSTEM_PROMPTS.contains(&text.as_str())
+    });
+    if !prompt.exists() || unedited {
         std::fs::write(&prompt, DEFAULT_SYSTEM_PROMPT)
             .with_context(|| format!("writing {}", prompt.display()))?;
     }

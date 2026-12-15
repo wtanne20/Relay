@@ -76,6 +76,10 @@ export interface Project {
   running?: number;
   /** Other folders and files on the brain its chats can use. */
   extra_paths?: ExtraPath[];
+  /** Notes the agent saved with its remember tool, one per line. */
+  memory?: string;
+  /** Run after the agent changes files; its errors go back to the agent. */
+  check_command?: string;
 }
 
 /** A folder or file outside a project's folder that its chats can use. */
@@ -444,6 +448,8 @@ export type ApprovalMode = 'never' | 'commands' | 'all_changes';
 export interface ToolToggles {
   list_dir: boolean;
   read_file: boolean;
+  /** search_files: find text in the project's files, or files by name. */
+  search_files?: boolean;
   write_file: boolean;
   edit_file: boolean;
   run_command: boolean;
@@ -451,6 +457,8 @@ export interface ToolToggles {
   fetch_url: boolean;
   /** search_documents and read_document: the folders made searchable. */
   search_documents: boolean;
+  /** remember: the agent keeps notes about each project. */
+  remember?: boolean;
 }
 
 export interface AgentSettings {

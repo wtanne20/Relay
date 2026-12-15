@@ -2292,6 +2292,10 @@ struct UpdateProject {
     /// Replaces the other folders and files on this computer that the
     /// project's chats can use.
     extra_paths: Option<Vec<db::ExtraPath>>,
+    /// Replaces the notes the agent keeps with its remember tool.
+    memory: Option<String>,
+    /// The command Relay runs after the agent changes files; "" for none.
+    check_command: Option<String>,
 }
 
 /// Checks the folders and files added to a project: each must exist on this
@@ -2738,8 +2742,27 @@ async fn update_project(
             "instructions are too long (max 50,000 bytes)".into(),
         ));
     }
+    let memory = body.memory;
+    if memory.as_ref().is_some_and(|m| m.len() > crate::agent::memory::MAX_BYTES * 2) {
+        return Err(ApiError::BadRequest(format!(
+            "the memory is too long (max {} bytes)",
+            crate::agent::memory::MAX_BYTES * 2
+        )));
+    }
+    let check_command = body.check_command.map(|c| c.trim().to_string());
+    if check_command.as_ref().is_some_and(|c| c.len() > 2000 || c.contains('\n')) {
+        return Err(ApiError::BadRequest(
+            "the check command must be one line (max 2,000 characters)".into(),
+        ));
+    }
     let project =
         s.db.call(move |c| {
+            if let Some(m) = &memory {
+                db::set_project_memory(c, &id, m.trim())?;
+            }
+            if let Some(cmd) = &check_command {
+                db::set_project_check_command(c, &id, cmd)?;
+            }
             if let Some(a) = archived {
                 db::set_project_archived(c, &id, a)?;
             }

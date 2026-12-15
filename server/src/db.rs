@@ -40,6 +40,13 @@ pub struct Project {
     /// the project folder.
     #[serde(default)]
     pub extra_paths: Vec<ExtraPath>,
+    /// Notes the agent saved with its remember tool (the user can edit them).
+    #[serde(default)]
+    pub memory: String,
+    /// A command Relay runs after the agent changes files (a build, type
+    /// check or tests); its errors go back to the agent before it finishes.
+    #[serde(default)]
+    pub check_command: String,
 }
 
 /// A folder or file outside the project folder that its chats can reach.
@@ -296,6 +303,14 @@ fn upgrade(conn: &Connection) -> Result<()> {
     if !has_col("projects", "extra_paths")? {
         conn.execute_batch("ALTER TABLE projects ADD COLUMN extra_paths TEXT")?;
     }
+    if !has_col("projects", "memory")? {
+        conn.execute_batch("ALTER TABLE projects ADD COLUMN memory TEXT NOT NULL DEFAULT ''")?;
+    }
+    if !has_col("projects", "check_command")? {
+        conn.execute_batch(
+            "ALTER TABLE projects ADD COLUMN check_command TEXT NOT NULL DEFAULT ''",
+        )?;
+    }
     if !has_col("sessions", "model")? {
         conn.execute_batch("ALTER TABLE sessions ADD COLUMN model TEXT")?;
     }
@@ -336,7 +351,7 @@ fn upgrade(conn: &Connection) -> Result<()> {
 // ---------- projects ----------
 
 const PROJECT_COLS: &str =
-    "id, name, path, created_at, instructions, model, archived, device_id, extra_paths";
+    "id, name, path, created_at, instructions, model, archived, device_id, extra_paths, memory, check_command";
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -352,6 +367,8 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
             .get::<_, Option<String>>(8)?
             .and_then(|j| serde_json::from_str(&j).ok())
             .unwrap_or_default(),
+        memory: r.get(9)?,
+        check_command: r.get(10)?,
     })
 }
 
@@ -405,6 +422,8 @@ pub fn create_project(c: &Connection, name: &str, path: &str) -> Result<Project>
         archived: false,
         device_id: None,
         extra_paths: Vec::new(),
+        memory: String::new(),
+        check_command: String::new(),
     };
     c.execute(
         "INSERT INTO projects (id, name, path, created_at) VALUES (?1, ?2, ?3, ?4)",
@@ -453,6 +472,28 @@ pub fn update_project(
         )?;
     }
     get_project(c, id)
+}
+
+/// A project's memory (the remember tool's notes).
+pub fn set_project_memory(c: &Connection, id: &str, memory: &str) -> Result<()> {
+    c.execute("UPDATE projects SET memory = ?1 WHERE id = ?2", params![memory, id])?;
+    Ok(())
+}
+
+pub fn get_project_memory(c: &Connection, id: &str) -> Result<String> {
+    Ok(c
+        .query_row("SELECT memory FROM projects WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?
+        .unwrap_or_default())
+}
+
+/// The command Relay runs after the agent changes files; "" for none.
+pub fn set_project_check_command(c: &Connection, id: &str, command: &str) -> Result<()> {
+    c.execute(
+        "UPDATE projects SET check_command = ?1 WHERE id = ?2 AND id != ?3",
+        params![command, id, CHATS_PROJECT_ID],
+    )?;
+    Ok(())
 }
 
 /// Replaces the extra folders and files a project's chats can reach.

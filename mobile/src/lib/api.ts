@@ -358,7 +358,15 @@ export class RelayClient {
   /** `device_id: ''` runs the tools on the PC again. */
   async updateProject(
     id: string,
-    patch: { name?: string; instructions?: string; model?: string; device_id?: string; extra_paths?: ExtraPath[] },
+    patch: {
+      name?: string;
+      instructions?: string;
+      model?: string;
+      device_id?: string;
+      extra_paths?: ExtraPath[];
+      memory?: string;
+      check_command?: string;
+    },
   ): Promise<Project> {
     return (await this.request<{ project: Project }>('PATCH', `/projects/${encodeURIComponent(id)}`, patch)).project;
   }

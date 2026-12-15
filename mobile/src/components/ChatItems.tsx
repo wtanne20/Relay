@@ -20,6 +20,8 @@ const TOOL_ICON: Record<string, IconName> = {
   write_file: 'file-plus-outline',
   edit_file: 'file-edit-outline',
   list_dir: 'folder-outline',
+  search_files: 'text-search',
+  remember: 'brain',
   web_search: 'magnify',
   fetch_url: 'web',
   search_documents: 'file-search-outline',
@@ -89,7 +91,10 @@ export function SummaryDivider({ message }: { message: Message }) {
  */
 export function ContinueDivider({ message }: { message: Message }) {
   const [open, setOpen] = useState(false);
-  const looped = /loop/i.test(message.content.split('\n')[0] ?? '');
+  const first = message.content.split('\n')[0] ?? '';
+  const checks = /^\(Relay\) Checks failed/.test(first);
+  const nudged = /^\(Relay\) You said what you'll do next/.test(first);
+  const looped = !checks && /loop/i.test(first);
   return (
     <View style={styles.summary}>
       <Pressable
@@ -99,9 +104,19 @@ export function ContinueDivider({ message }: { message: Message }) {
         style={styles.summaryRow}
       >
         <View style={styles.summaryLine} />
-        <Icon name={looped ? 'sync-alert' : 'play-circle-outline'} size={16} color={m3.onSurfaceVariant} />
+        <Icon
+          name={checks ? 'alert-decagram-outline' : looped ? 'sync-alert' : 'play-circle-outline'}
+          size={16}
+          color={m3.onSurfaceVariant}
+        />
         <Text style={styles.summaryLabel}>
-          {looped ? 'Reply was going in circles, restarted it' : 'Reply was cut off, continued it'}
+          {checks
+            ? 'Checks failed, sent the errors back'
+            : nudged
+              ? 'Agent stopped early, told it to carry on'
+              : looped
+                ? 'Reply was going in circles, restarted it'
+                : 'Reply was cut off, continued it'}
         </Text>
         <Icon name={open ? 'chevron-up' : 'chevron-down'} size={16} color={m3.onSurfaceVariant} />
         <View style={styles.summaryLine} />
@@ -109,8 +124,11 @@ export function ContinueDivider({ message }: { message: Message }) {
       {open ? (
         <View style={styles.summaryBody}>
           <Text style={styles.summaryNote}>
-            The model ran out of context in the middle of its reply, so Relay told it to carry on. This is what it
-            was sent.
+            {checks
+              ? "After the agent's changes, the project's check command failed, so Relay sent it the errors to fix. This is what it was sent."
+              : nudged
+                ? 'The agent said what it would do next without doing it, so Relay told it to carry on. This is what it was sent.'
+                : 'The model ran out of context in the middle of its reply, so Relay told it to carry on. This is what it was sent.'}
           </Text>
           <Markdown text={message.content.replace(/^\(Relay\) /, '')} />
         </View>
@@ -420,6 +438,8 @@ function stepsSummary(calls: ToolCall[]): string {
     'edit_file',
     'write_file',
     'list_dir',
+    'search_files',
+    'remember',
     'web_search',
     'fetch_url',
     'search_documents',
@@ -440,7 +460,9 @@ function stepsSummary(calls: ToolCall[]): string {
     calls.filter((c) => c.name === 'edit_file' || c.name === 'write_file').map((c) => readArgs(c.arguments).path ?? c.id),
   ).size;
   if (changed) parts.push(`changed ${plural(changed, 'file')}`);
+  if (n('search_files')) parts.push(`searched the code ${n('search_files') === 1 ? 'once' : `${n('search_files')} times`}`);
   if (n('list_dir')) parts.push(`listed ${plural(n('list_dir'), 'folder')}`);
+  if (n('remember')) parts.push(`saved ${plural(n('remember'), 'note')} to the project memory`);
   if (n('notify')) parts.push(`notified you ${n('notify') === 1 ? 'once' : `${n('notify')} times`}`);
   if (n('delegate')) parts.push(`handed ${plural(n('delegate'), 'step')} to a worker`);
   if (n('report')) parts.push('reported back to the task leader');

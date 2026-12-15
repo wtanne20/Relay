@@ -118,7 +118,7 @@ and Bionic's agent settings. Edits are saved to `config.toml` on the PC when you
 | --- | --- | --- |
 | Model | Pick any GGUF found on the PC (with its size, and a warning if it may not fit in VRAM) | Reloads the model |
 | Behaviour | **Ask before acting**: never, before commands, or before commands and file changes; **Thinking** on/off (reasoning models such as Qwen3); max steps per prompt; default command timeout | Next prompt |
-| Tools | Turn each tool on or off: list folders, read files, write files, edit files, run commands | Next prompt |
+| Tools | Turn each tool on or off: list folders, read files, search the code, write files, edit files, run commands, project memory | Next prompt |
 | Sampling | Temperature, Top P, Top K, Min P, repeat penalty, presence penalty, max reply tokens, with **Reset** to defaults | Next prompt |
 | Model loading | Context length, GPU layers, flash attention (on/auto/off), KV cache type for K and V, extra llama-server arguments, with **Reset** | Reloads the model |
 | Prompt and skills | Edit the global **system prompt** (with reset to default); turn individual **skills** on or off | Next prompt |
@@ -126,6 +126,25 @@ and Bionic's agent settings. Edits are saved to `config.toml` on the PC when you
 
 Each project also has **Instructions** (top right of a project's sessions list): notes added to the system prompt
 for that project only, on top of the project's own `AGENTS.md`.
+
+### How the agent finds its way around a project
+
+- **Search.** `search_files` finds text (or a regular expression) in the project's files, or files by name, the way
+  ripgrep does: `.gitignore`d files, build and dependency folders and binary files are skipped. It only reads, so it
+  never asks for approval, and it works the same on Windows, Linux and linked computers.
+- **Line numbers and forgiving edits.** `read_file` shows line numbers. `edit_file` still wants the exact text, but
+  accepts small slips local models make (different indentation or spacing, the line numbers copied in) when the
+  match is still unique, can replace every occurrence with `replace_all`, and on a miss shows the closest lines so
+  the next try is right.
+- **Project outline.** A new chat's prompt starts with an outline of the project folder (two levels deep), so the
+  agent doesn't spend its first steps listing folders.
+- **Memory.** With the `remember` tool the agent saves short notes about a project (how to build and test it,
+  where things are, gotchas, things you told it) and every later chat in that project starts with them. Read and
+  edit them under the project's **Instructions → Memory**.
+- **Checks.** Under **Instructions → Checks**, give a project a check command such as `cargo check`,
+  `npx tsc --noEmit` or `pytest -q`. After the agent changes files, Relay runs it when the agent says it's done and
+  sends any errors back to fix (up to three rounds) before the task ends. The chat shows *Checks failed, sent the
+  errors back* when that happens.
 
 ### Background tasks
 
