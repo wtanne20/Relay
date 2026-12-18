@@ -581,6 +581,11 @@ The body is optional. Without a title the session is named after the current tim
 
 `{"kind": "leader"}` starts the project's **task leader** (not in plain chats). A leader can read files but
 not change them; it hands each small step to a fresh **worker** chat (`kind: "worker"`) with the `delegate` tool.
+Before any worker starts it calls `plan` with every step of the request (`{"steps": ["…", "…"]}`, one short goal each),
+so the app shows the whole list first. Each `delegate` then fills in the next planned step (or the one `continue_step`
+names). New work without a plan made since the user's latest message is sent back ("Plan first"); carrying on an
+earlier step's chat needs none. A later `plan` replaces only the steps not started yet, and planned steps are marked
+`stopped` if the leader is stopped or fails before reaching them.
 The brief is a fixed form (goal, files, the user's exact words, constraints, `done_when` checks) that Relay
 validates before anything runs: quotes must really be in the leader chat, files must exist, checks need their
 fields, and vague references ("as discussed above") are refused. Workers run through the task queue, one at a time,
@@ -606,10 +611,10 @@ A leader's steps, oldest first, or for a worker chat the step it belongs to (`pa
     "brief": { "goal": "…", "files": [], "user_words": ["…"], "constraints": [], "done_when": [{ "kind": "file_exists", "path": "hello.txt" }] },
     "status": "passed", "report": { "status": "done", "changed_files": ["hello.txt"], "summary": "…", "uncertain": [] },
     "checks": [{ "check": "the file hello.txt exists", "passed": true }],
-    "verdict": { "verdict": "pass", "reason": "…" }, "error": null, "created_at": "…", "finished_at": "…", "step": 1, "round": 1 }] }
+    "verdict": { "verdict": "pass", "reason": "…" }, "error": null, "created_at": "…", "started_at": "…", "finished_at": "…", "planned": true, "step": 1, "round": 1 }] }
 ```
 
-`status` is `queued`, `running`, `checking`, `verifying`, `passed`, `failed` or `stopped`. The leader's WebSocket
+`status` is `planned` (in the plan, no worker yet: `worker_id` and `started_at` are null), `queued`, `running`, `checking`, `verifying`, `passed`, `failed` or `stopped`. The leader's WebSocket
 also gets a `delegation` event (`{"type": "delegation", "delegation": {…}}`) on every change.
 
 ### `GET /sessions/{id}`

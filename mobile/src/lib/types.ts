@@ -168,7 +168,8 @@ export interface Brief {
   done_when: LeaderCheck[];
 }
 
-export type DelegationStatus = 'queued' | 'running' | 'checking' | 'verifying' | 'passed' | 'failed' | 'stopped';
+/** 'planned': in the leader's plan, no worker yet. */
+export type DelegationStatus = 'planned' | 'queued' | 'running' | 'checking' | 'verifying' | 'passed' | 'failed' | 'stopped';
 
 /** One step a task leader handed to a worker chat. */
 export interface Delegation {
@@ -183,7 +184,11 @@ export interface Delegation {
   verdict: { verdict: 'pass' | 'fail' | 'unverified'; reason: string } | null;
   error: string | null;
   created_at: string;
+  /** When a worker was handed this round (null while only planned). */
+  started_at?: string | null;
   finished_at: string | null;
+  /** Whether the step came from the leader's plan. */
+  planned?: boolean;
   /** The step (one per worker chat) and which round of work in that chat. */
   step: number;
   round: number;

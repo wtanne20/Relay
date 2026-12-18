@@ -114,6 +114,13 @@ export function toolSummary(call: ToolCall, result: Message | undefined, running
       const pct = typeof a.progress === 'number' ? ` (${Math.round(a.progress)}%)` : '';
       return `Sent you an update${pct}: ${msg}`;
     }
+    case 'plan': {
+      const steps = Array.isArray(a.steps) ? a.steps.length : 0;
+      const what = steps ? `${steps} step${steps === 1 ? '' : 's'}` : 'the steps';
+      if (pending) return running ? `Planning ${what}…` : `Stopped planning`;
+      if (result.is_error) return `Couldn't plan ${what}`;
+      return `Planned ${what}`;
+    }
     case 'delegate': {
       const brief = a.brief && typeof a.brief === 'object' ? (a.brief as Record<string, unknown>) : a;
       const goal = shorten(typeof brief.goal === 'string' ? brief.goal : 'a step', 56);
@@ -150,7 +157,7 @@ const GROUPED: Record<string, { doing: string; done: string; one: string; many: 
  * Relay doesn't know (MCP and custom tools) do.
  */
 export function groupsInARow(name: string): boolean {
-  return !['write_file', 'edit_file', 'notify', 'delegate', 'report'].includes(name);
+  return !['write_file', 'edit_file', 'notify', 'plan', 'delegate', 'report'].includes(name);
 }
 
 /** What one step in a folded run was about, without the verb: "units.ts · src/data". */
