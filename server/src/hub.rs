@@ -291,8 +291,8 @@ pub struct Download {
     pub done_bytes: u64,
     pub state: DownloadState,
     pub error: Option<String>,
-    /// What the download is for, e.g. "image:z-image-turbo" for the files
-    /// of an image model. Absent for chat models.
+    /// What the download is for, e.g. "update" for a model update. Absent
+    /// for a plain chat model download.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(skip)]
