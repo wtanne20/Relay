@@ -19,6 +19,8 @@ export function isActive(d: Delegation): boolean {
 /** What a step is doing, in a few words. */
 export function phaseLabel(d: Delegation): string {
   switch (d.status) {
+    case 'planned':
+      return 'To do';
     case 'queued':
       return 'Waiting';
     case 'running':
@@ -54,6 +56,7 @@ function statusIcon(d: Delegation): { name: IconName; color: string } | null {
       return { name: 'close-circle', color: m3.error };
     case 'stopped':
       return { name: 'stop-circle-outline', color: m3.onSurfaceVariant };
+    case 'planned':
     case 'queued':
       return { name: 'circle-outline', color: m3.outline };
     default:
@@ -183,8 +186,11 @@ export function LeaderPanel({
   const passed = list.filter((d) => d.status === 'passed').length;
   const failed = list.filter((d) => d.status === 'failed').length;
   const active = list.find(isActive);
+  // The plan's next step while the leader writes its brief.
+  const next = list.find((d) => d.status === 'planned');
+  const busy = !!active || (running && !!next);
   // Open while work goes on; folded to its summary once everything is settled.
-  const open = userOpen ?? !!active;
+  const open = userOpen ?? busy;
   const summary = [`${passed} of ${list.length} done`];
   if (failed) summary.push(`${failed} not done`);
   return (
@@ -197,8 +203,10 @@ export function LeaderPanel({
           accessibilityState={{ expanded: open }}
           accessibilityLabel={`Steps: ${summary.join(', ')}${open ? '. Collapse' : '. Expand'}`}
         >
-          {active ? (
+          {busy ? (
             <ActivityIndicator size={14} color={m3.primary} />
+          ) : next ? (
+            <Icon name="format-list-checks" size={18} color={m3.onSurfaceVariant} />
           ) : (
             <Icon
               name={failed ? 'alert-circle-outline' : 'check-circle-outline'}
@@ -206,12 +214,12 @@ export function LeaderPanel({
               color={failed ? m3.error : m3.success}
             />
           )}
-          {!open && active ? (
+          {!open && busy ? (
             <Text style={[type.bodyMedium, styles.headNow]} numberOfLines={1}>
               <Text style={{ color: m3.primary }}>
-                Step {active.step} of {list.length} ·{' '}
+                Step {(active ?? next)!.step} of {list.length} ·{' '}
               </Text>
-              {active.brief.goal}
+              {(active ?? next)!.brief.goal}
             </Text>
           ) : (
             <Text style={[type.bodyMedium, styles.headNow]} numberOfLines={1}>
@@ -297,7 +305,7 @@ function StepRow({ d }: { d: Delegation }) {
   const wide = useWindowDimensions().width >= 600;
   const icon = statusIcon(d);
   const working = isActive(d) && d.status !== 'queued';
-  const elapsed = useElapsed(d.created_at, working);
+  const elapsed = useElapsed(d.started_at ?? d.created_at, working);
   const settled = d.status === 'passed' || d.status === 'stopped';
   // A worker chat tidied away after its step passed has no title any more.
   const chat = d.worker_id && d.worker_title !== null ? d.worker_id : null;

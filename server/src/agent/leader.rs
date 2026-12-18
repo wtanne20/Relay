@@ -23,6 +23,10 @@
 //! - **Hard stops.** At most [`MAX_DELEGATIONS`] workers per message to the
 //!   leader, and the worker's own step limit.
 //!
+//! - **Plan first.** The leader calls `plan` with every step before any
+//!   worker starts, so the user sees the whole list up front. Each
+//!   `delegate` then fills in the next planned step.
+//!
 //! Workers run through the task queue one at a time, in the leader's
 //! project (its folder, computer, rules and approvals).
 
@@ -39,6 +43,7 @@ use crate::db::{self, Project, Session};
 use crate::tools::{self, ToolContext, ToolOutput};
 
 pub const TOOL_NAME: &str = "delegate";
+pub const PLAN_TOOL: &str = "plan";
 pub const REPORT_TOOL: &str = "report";
 pub const KIND_LEADER: &str = "leader";
 pub const KIND_WORKER: &str = "worker";
@@ -50,6 +55,8 @@ const MAX_QUOTES: usize = 4;
 const MAX_CONSTRAINTS: usize = 6;
 const MAX_CHECKS: usize = 6;
 const MIN_GOAL_CHARS: usize = 15;
+/// A planned step is a short line; its delegate brief says the rest.
+const MAX_PLAN_STEP_CHARS: usize = 200;
 const MAX_GOAL_CHARS: usize = 600;
 const MIN_QUOTE_CHARS: usize = 8;
 const MAX_FIELD_CHARS: usize = 400;
@@ -79,6 +86,7 @@ pub const LEADER_TOOLS: &[&str] = &[
     "web_search",
     "fetch_url",
     crate::notify::TOOL_NAME,
+    PLAN_TOOL,
     TOOL_NAME,
 ];
 
@@ -103,6 +111,16 @@ pub fn ensure_schema(c: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS delegations_leader ON delegations(leader_id, created_at);
         CREATE INDEX IF NOT EXISTS delegations_worker ON delegations(worker_id);",
     )?;
+    // started_at: when a worker was handed the step (a planned step is
+    // made long before). planned: the row came from the leader's plan.
+    for (col, def) in [("started_at", "TEXT"), ("planned", "INTEGER NOT NULL DEFAULT 0")] {
+        let has: bool = c
+            .prepare("SELECT 1 FROM pragma_table_info('delegations') WHERE name = ?1")?
+            .exists([col])?;
+        if !has {
+            c.execute_batch(&format!("ALTER TABLE delegations ADD COLUMN {col} {def}"))?;
+        }
+    }
     Ok(())
 }
 
@@ -275,6 +293,80 @@ pub fn parse_report(arguments: &str) -> Result<Report, String> {
     Ok(r)
 }
 
+/// The plan tool: every step of the request, before any worker starts.
+pub fn plan_definition() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": PLAN_TOOL,
+            "description": "Before any delegate call, list EVERY step of the user's request in order, one short goal each, so the user sees the whole plan first. Then delegate the steps one at a time, in this order. Call plan again only to change the steps not started yet: it replaces them.",
+            "parameters": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["steps"],
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_DELEGATIONS,
+                        "items": {"type": "string", "minLength": MIN_GOAL_CHARS, "maxLength": MAX_PLAN_STEP_CHARS * GRAMMAR_SLACK},
+                        "description": "The steps in the order they run, each one concrete outcome in one short sentence, e.g. 'Add a --verbose flag to cli.py'. One goal per step."
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Plan {
+    #[serde(default)]
+    pub steps: Vec<String>,
+}
+
+/// Checks a plan, returning every problem at once. `room` is how many
+/// more workers this message may start.
+pub fn validate_plan(plan: &Plan, room: usize) -> Vec<String> {
+    let mut problems = Vec::new();
+    if plan.steps.is_empty() {
+        problems.push("steps: list at least one step.".into());
+    }
+    if plan.steps.len() > room {
+        problems.push(if room == MAX_DELEGATIONS {
+            format!("steps: {} steps, the limit is {MAX_DELEGATIONS}. Merge small steps, or do part of the request now and tell the user what's left.", plan.steps.len())
+        } else {
+            format!("steps: {} steps, but only {room} more workers can start for this message. Plan only what fits.", plan.steps.len())
+        });
+    }
+    for (i, step) in plan.steps.iter().enumerate() {
+        let n = i + 1;
+        let t = step.trim();
+        let chars = t.chars().count();
+        if chars < MIN_GOAL_CHARS {
+            problems.push(format!("step {n}: too short. Say its one outcome in a sentence (at least {MIN_GOAL_CHARS} characters)."));
+        } else if chars > MAX_PLAN_STEP_CHARS {
+            problems.push(format!("step {n}: {chars} characters, the limit is {MAX_PLAN_STEP_CHARS}. Keep it to one short line; the delegate brief carries the detail."));
+        }
+        if let Some(v) = vague_in(t) {
+            problems.push(format!("step {n}: \"{v}\" is vague. Name what the step does."));
+        }
+    }
+    problems
+}
+
+/// A delegation row's brief for a planned step: just its goal until the
+/// leader delegates it.
+fn planned_brief(goal: &str) -> Brief {
+    Brief {
+        goal: goal.trim().to_string(),
+        files: vec![],
+        user_words: vec![],
+        constraints: vec![],
+        done_when: vec![],
+        continue_step: None,
+    }
+}
+
 /// Phrases that point at context a worker can't see.
 const VAGUE: &[&str] = &[
     "as discussed",
@@ -296,6 +388,18 @@ const VAGUE: &[&str] = &[
     "<fill in",
     "<your ",
 ];
+
+/// The first phrase in `text` that points at context nobody else sees.
+fn vague_in(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    VAGUE.iter().copied().find(|v| {
+        if v.chars().all(char::is_alphanumeric) {
+            lower.split(|c: char| !c.is_alphanumeric()).any(|w| w == *v)
+        } else {
+            lower.contains(*v)
+        }
+    })
+}
 
 fn normalize(s: &str) -> String {
     s.split_whitespace()
@@ -391,14 +495,7 @@ pub fn validate(brief: &Brief, user_messages: &[String]) -> Vec<String> {
     let mut fields: Vec<(&str, &str)> = vec![("goal", goal)];
     fields.extend(brief.constraints.iter().map(|c| ("constraints", c.as_str())));
     for (field, text) in fields {
-        let lower = text.to_lowercase();
-        if let Some(v) = VAGUE.iter().find(|v| {
-            if v.chars().all(char::is_alphanumeric) {
-                lower.split(|c: char| !c.is_alphanumeric()).any(|w| w == **v)
-            } else {
-                lower.contains(**v)
-            }
-        }) {
+        if let Some(v) = vague_in(text) {
             problems.push(format!(
                 "{field}: \"{v}\" points at something the worker can't see (it only gets this brief). Write it out."
             ));
@@ -555,10 +652,11 @@ pub fn worker_prompt_for(brief: &Brief, files: &[BriefFile], notify_on: bool, ag
 
 pub const LEADER_HINT: &str = "\n# You are this project's task leader\n\
 You plan and hand work to workers; you don't do the work yourself. Each worker is a fresh chat that sees only the brief you give it, so your own chat stays short.\n\
-- Split the user's request into small steps with ONE goal each (one function, one file, one fix). Small steps are where workers are most accurate.\n\
-- For each step call delegate. Copy the user's exact sentences into user_words; never reword them. List the existing files the worker needs. Add done_when checks Relay can run, preferring a command that tests the behaviour (a test, a build, running the script).\n\
+- First read what you need, then split the user's request into small steps with ONE goal each (one function, one file, one fix). Small steps are where workers are most accurate.\n\
+- Call plan ONCE with every step, in order, before any delegate call. The user sees the whole list first, then watches the steps get done. If a result changes what's left, call plan again with just the steps still to do.\n\
+- Then delegate the steps one at a time, in plan order: each delegate call takes the next planned step. Copy the user's exact sentences into user_words; never reword them. List the existing files the worker needs. Add done_when checks Relay can run, preferring a command that tests the behaviour (a test, a build, running the script).\n\
 - To change, fix or extend work an earlier step did (also when the user comes back later asking for edits), set continue_step to that step's number. The same worker chat carries on with the context it already has, instead of a new chat starting from nothing. Relay sends a brief back when it touches a file an earlier step worked on without saying which.\n\
-- Wait for each result before the next step. Trust what passed Relay's checks and review, not the worker's summary alone. When a step fails, read why, then delegate a smaller or clearer step. Don't send the same brief again.\n\
+- Wait for each result before the next step. Trust what passed Relay's checks and review, not the worker's summary alone. When a step fails, read why, then try it again with a smaller or clearer brief and continue_step set to its number (a new delegate without it takes the next planned step). Don't send the same brief again.\n\
 - If the request is unclear, ask the user (with notify, or in your reply) before delegating. Don't guess.\n\
 - You can read files to plan, but you can't change them or run commands: workers do that.\n\
 - When every step has passed (or you have to stop), answer the user: what was done, which steps passed, and anything that failed or is uncertain.\n";
@@ -689,21 +787,26 @@ pub struct Delegation {
     pub worker_id: Option<String>,
     pub worker_title: Option<String>,
     pub brief: Brief,
-    /// queued, running, checking, verifying, passed, failed or stopped.
+    /// planned (no worker yet), queued, running, checking, verifying,
+    /// passed, failed or stopped.
     pub status: String,
     pub report: Option<Report>,
     pub checks: Vec<CheckResult>,
     pub verdict: Option<Verdict>,
     pub error: Option<String>,
     pub created_at: String,
+    /// When a worker was handed this round (None while only planned).
+    pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    /// Whether this step came from the leader's plan.
+    pub planned: bool,
     /// The step this is part of (1-based, one step per worker chat), and
     /// which round of work in that chat.
     pub step: usize,
     pub round: usize,
 }
 
-const SELECT: &str = "SELECT d.id, d.leader_id, d.worker_id, s.title, d.brief, d.status, d.report, d.checks, d.verdict, d.error, d.created_at, d.finished_at
+const SELECT: &str = "SELECT d.id, d.leader_id, d.worker_id, s.title, d.brief, d.status, d.report, d.checks, d.verdict, d.error, d.created_at, d.finished_at, d.started_at, d.planned
     FROM delegations d LEFT JOIN sessions s ON s.id = d.worker_id";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Delegation> {
@@ -713,14 +816,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Delegation> {
         leader_id: r.get(1)?,
         worker_id: r.get(2)?,
         worker_title: r.get(3)?,
-        brief: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or(Brief {
-            goal: String::new(),
-            files: vec![],
-            user_words: vec![],
-            constraints: vec![],
-            done_when: vec![],
-            continue_step: None,
-        }),
+        brief: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_else(|_| planned_brief("")),
         status: r.get(5)?,
         report: json_of(6)?.and_then(|j| serde_json::from_str(&j).ok()),
         checks: json_of(7)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
@@ -728,6 +824,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Delegation> {
         error: r.get(9)?,
         created_at: r.get(10)?,
         finished_at: r.get(11)?,
+        started_at: r.get(12)?,
+        planned: r.get::<_, i64>(13)? != 0,
         step: 0,
         round: 0,
     })
@@ -862,7 +960,7 @@ pub fn steps_summary(all: &[Delegation]) -> String {
     if latest.is_empty() {
         return String::new();
     }
-    let mut s = String::from("\n# Steps so far\nTo change, fix or extend one of these, call delegate with continue_step set to its number: its worker chat carries on with the context it already has. Start a new step only for separate work.\n");
+    let mut s = String::from("\n# Steps so far\nTo change, fix or extend one of these, call delegate with continue_step set to its number: its worker chat carries on with the context it already has. Start a new step only for separate work. Steps marked planned have no worker yet: delegate them in order (each delegate call takes the next one).\n");
     let skip = latest.len().saturating_sub(25);
     for d in latest.into_iter().skip(skip) {
         let files = step_files(all, d.step);
@@ -914,22 +1012,69 @@ fn set_status(c: &Connection, id: &str, status: &str) -> Result<()> {
     Ok(())
 }
 
-/// Workers started since the user's latest message to the leader.
-fn started_since_last_prompt(c: &Connection, leader_id: &str) -> Result<usize> {
-    let since: Option<String> = c
+/// When the user last wrote to the leader ("" if never).
+fn last_prompt(c: &Connection, leader_id: &str) -> Result<String> {
+    Ok(c
         .query_row(
             "SELECT MAX(created_at) FROM messages WHERE session_id = ?1 AND role = 'user'",
             [leader_id],
-            |r| r.get(0),
+            |r| r.get::<_, Option<String>>(0),
         )
         .optional()?
-        .flatten();
+        .flatten()
+        .unwrap_or_default())
+}
+
+/// Workers started since the user's latest message to the leader.
+fn started_since_last_prompt(c: &Connection, leader_id: &str) -> Result<usize> {
+    let since = last_prompt(c, leader_id)?;
     let n: i64 = c.query_row(
-        "SELECT COUNT(*) FROM delegations WHERE leader_id = ?1 AND created_at >= ?2",
-        params![leader_id, since.unwrap_or_default()],
+        "SELECT COUNT(*) FROM delegations WHERE leader_id = ?1 AND status != 'planned' AND COALESCE(started_at, created_at) >= ?2",
+        params![leader_id, since],
         |r| r.get(0),
     )?;
     Ok(n as usize)
+}
+
+/// Whether the leader has planned since the user's latest message.
+fn planned_since_last_prompt(c: &Connection, leader_id: &str) -> Result<bool> {
+    let since = last_prompt(c, leader_id)?;
+    Ok(c
+        .prepare("SELECT 1 FROM delegations WHERE leader_id = ?1 AND planned = 1 AND created_at >= ?2 LIMIT 1")?
+        .exists(params![leader_id, since])?)
+}
+
+/// Saves a plan: the steps not started yet are replaced by these, in
+/// order, after every step so far.
+pub fn save_plan(c: &Connection, leader_id: &str, steps: &[String]) -> Result<()> {
+    c.execute("DELETE FROM delegations WHERE leader_id = ?1 AND status = 'planned'", [leader_id])?;
+    let now = db::now();
+    for goal in steps {
+        let brief = serde_json::to_string(&planned_brief(goal)).unwrap_or_default();
+        c.execute(
+            "INSERT INTO delegations (id, leader_id, brief, status, created_at, planned) VALUES (?1, ?2, ?3, 'planned', ?4, 1)",
+            params![uuid::Uuid::new_v4().to_string(), leader_id, brief, now],
+        )?;
+    }
+    Ok(())
+}
+
+/// Marks the planned steps of a leader that stopped before reaching them.
+pub fn drop_plan(c: &Connection, leader_id: &str, why: &str) -> Result<usize> {
+    Ok(c.execute(
+        "UPDATE delegations SET status = 'stopped', error = ?2, finished_at = ?3 WHERE leader_id = ?1 AND status = 'planned'",
+        params![leader_id, why, db::now()],
+    )?)
+}
+
+/// The planned step a brief fills in: the one continue_step names when
+/// that step has no worker yet, otherwise (for new work) the first one.
+pub fn planned_target<'a>(brief: &Brief, all: &'a [Delegation]) -> Option<&'a Delegation> {
+    let latest = latest_rounds(all);
+    match brief.continue_step {
+        Some(n) if n > 0 => latest.into_iter().find(|d| d.step == n as usize && d.status == "planned"),
+        _ => latest.into_iter().find(|d| d.status == "planned"),
+    }
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -1074,6 +1219,69 @@ impl AgentManager {
         }
     }
 
+    /// The plan tool: shows every step up front, before any worker starts.
+    pub(super) async fn plan_call(&self, session: &Session, call: &db::ToolCall) -> ToolOutput {
+        if session.kind != KIND_LEADER {
+            return err("error: only a project's task leader can plan steps");
+        }
+        let plan: Plan = match serde_json::from_str(if call.arguments.trim().is_empty() { "{}" } else { &call.arguments }) {
+            Ok(p) => p,
+            Err(e) => return err(format!("Plan rejected: it doesn't match the plan tool's fields ({e}). Call plan again with steps.")),
+        };
+        let lid = session.id.clone();
+        let started = match self.db.call(move |c| started_since_last_prompt(c, &lid)).await {
+            Ok(n) => n,
+            Err(e) => return err(format!("error: {e:#}")),
+        };
+        let problems = validate_plan(&plan, MAX_DELEGATIONS.saturating_sub(started));
+        if !problems.is_empty() {
+            return err(format!("Plan rejected. Fix these and call plan again:\n- {}", problems.join("\n- ")));
+        }
+        let (lid, steps) = (session.id.clone(), plan.steps.clone());
+        let saved = self
+            .db
+            .call(move |c| {
+                save_plan(c, &lid, &steps)?;
+                list(c, &lid)
+            })
+            .await;
+        let all = match saved {
+            Ok(all) => all,
+            Err(e) => return err(format!("error: could not save the plan: {e:#}")),
+        };
+        let planned: Vec<&Delegation> = latest_rounds(&all).into_iter().filter(|d| d.status == "planned").collect();
+        for d in &planned {
+            self.emit_delegation(d);
+        }
+        tracing::info!(leader = %session.id, steps = planned.len(), "planned");
+        let first = planned.first().map(|d| d.step).unwrap_or(1);
+        let result = json!({
+            "planned": planned.iter().map(|d| json!({"step": d.step, "goal": d.brief.goal})).collect::<Vec<_>>(),
+            "next": format!("The user can see these steps now. Delegate step {first} next, then the rest in order: each delegate call takes the next planned step."),
+        });
+        ToolOutput {
+            content: serde_json::to_string_pretty(&result).unwrap_or_default(),
+            is_error: false,
+        }
+    }
+
+    /// The leader stopped (or failed) before reaching its planned steps.
+    pub(super) async fn drop_plan(&self, leader_id: &str, why: &str) {
+        let (lid, w) = (leader_id.to_string(), why.to_string());
+        let lid2 = lid.clone();
+        match self.db.call(move |c| drop_plan(c, &lid, &w)).await {
+            Ok(0) => {}
+            Ok(_) => {
+                if let Ok(all) = self.db.call(move |c| list(c, &lid2)).await {
+                    for d in all.iter().filter(|d| d.status == "stopped" && d.worker_id.is_none()) {
+                        self.emit_delegation(d);
+                    }
+                }
+            }
+            Err(e) => tracing::error!(leader = %leader_id, "could not drop the plan: {e:#}"),
+        }
+    }
+
     /// The delegate tool: checks the brief, runs a worker through the task
     /// queue, checks its result and reviews it, and returns the outcome.
     pub(super) async fn delegate_call(
@@ -1097,7 +1305,7 @@ impl AgentManager {
             }
         };
         let lid = session.id.clone();
-        let (users, started) = match self
+        let (users, started, has_plan) = match self
             .db
             .call(move |c| {
                 let users: Vec<String> = db::all_messages(c, &lid)?
@@ -1105,7 +1313,7 @@ impl AgentManager {
                     .filter(|m| m.role == "user")
                     .map(|m| m.content)
                     .collect();
-                Ok((users, started_since_last_prompt(c, &lid)?))
+                Ok((users, started_since_last_prompt(c, &lid)?, planned_since_last_prompt(c, &lid)?))
             })
             .await
         {
@@ -1160,6 +1368,14 @@ impl AgentManager {
             },
             Err(why) => return err(format!("Brief rejected. Fix this and call delegate again:\n- {why}")),
         };
+        // New work comes from a plan the user can see first. Carrying on an
+        // earlier step's chat doesn't need one.
+        if reuse.is_none() && !has_plan {
+            return err(format!(
+                "Plan first: call {PLAN_TOOL} with every step of this request, in order, one short goal each, so the user sees them all before any worker starts. Then delegate them one at a time."
+            ));
+        }
+        let fills = if reuse.is_none() { planned_target(&brief, &earlier).map(|d| d.id.clone()) } else { None };
 
         // A worker chat in the same project, queued like any background task.
         let conf = self.cfg.get();
@@ -1168,7 +1384,7 @@ impl AgentManager {
         // then gets the brief as new work.
         let prompt_again = worker_prompt_for(&brief, &files, notify_on, true);
         let prompt_new = worker_prompt_for(&brief, &files, notify_on, false);
-        let id = uuid::Uuid::new_v4().to_string();
+        let id = fills.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let (pid, lid, did) = (project.id.clone(), session.id.clone(), id.clone());
         let title = worker_title(&brief.goal);
         let brief_json = serde_json::to_string(&brief).unwrap_or_default();
@@ -1197,10 +1413,18 @@ impl AgentManager {
                         prompt,
                     },
                 )?;
-                c.execute(
-                    "INSERT INTO delegations (id, leader_id, worker_id, queue_id, brief, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6)",
-                    params![did, lid, w.id, item.id, brief_json, db::now()],
-                )?;
+                let now = db::now();
+                if fills.is_some() {
+                    c.execute(
+                        "UPDATE delegations SET worker_id = ?2, queue_id = ?3, brief = ?4, status = 'queued', started_at = ?5 WHERE id = ?1",
+                        params![did, w.id, item.id, brief_json, now],
+                    )?;
+                } else {
+                    c.execute(
+                        "INSERT INTO delegations (id, leader_id, worker_id, queue_id, brief, status, created_at, started_at) VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?6)",
+                        params![did, lid, w.id, item.id, brief_json, now],
+                    )?;
+                }
                 Ok((w.id, item.id))
             })
             .await;
@@ -1302,6 +1526,17 @@ impl AgentManager {
             problems.push(format!("review {}: {}", v.verdict, v.reason));
         }
         let numbered = self.reload(&id).await;
+        let lid = session.id.clone();
+        let after = self.db.call(move |c| list(c, &lid)).await.unwrap_or_default();
+        let up_next = latest_rounds(&after)
+            .into_iter()
+            .find(|d| d.status == "planned")
+            .map(|d| json!({"step": d.step, "goal": d.brief.goal}));
+        let next = match (passed, &up_next) {
+            (true, Some(_)) => "This step is done and checked. Delegate the planned step in next_planned now.",
+            (true, None) => "This step is done and checked. Every planned step has run: answer the user.",
+            (false, _) => "This step is NOT done. Read the problems, then try again with a smaller or clearer brief and continue_step set to this step's number (don't resend the same brief), or ask the user if it needs their decision. If the plan no longer fits, call plan again with the steps still to do.",
+        };
         let result = json!({
             "step": numbered.as_ref().map(|d| d.step),
             "round": numbered.as_ref().map(|d| d.round),
@@ -1311,11 +1546,8 @@ impl AgentManager {
             "review": verdict.as_ref().map(|v| json!({"verdict": v.verdict, "reason": v.reason})),
             "report": report.as_ref().map(|r| json!({"status": r.status, "summary": r.summary, "changed_files": r.changed_files, "uncertain": r.uncertain})),
             "problems": problems,
-            "next": if passed {
-                "This step is done and checked. Go on to the next step, or answer the user if all steps are done."
-            } else {
-                "This step is NOT done. Read the problems, then delegate a smaller or clearer step (don't resend the same brief), or ask the user if it needs their decision."
-            },
+            "next_planned": up_next,
+            "next": next,
         });
         ToolOutput {
             content: serde_json::to_string_pretty(&result).unwrap_or_default(),
@@ -1663,10 +1895,100 @@ mod tests {
             verdict: None,
             error: None,
             created_at: String::new(),
+            started_at: None,
             finished_at: None,
+            planned: false,
             step: 0,
             round: 0,
         }
+    }
+
+    fn mem() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT);
+             CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at TEXT);
+             INSERT INTO sessions VALUES ('L', 'Task leader'), ('W1', 'Worker one');",
+        )
+        .unwrap();
+        ensure_schema(&c).unwrap();
+        // Run twice: the added columns must not be added again.
+        ensure_schema(&c).unwrap();
+        c
+    }
+
+    fn statuses(all: &[Delegation]) -> Vec<(usize, String, String)> {
+        all.iter().map(|d| (d.step, d.status.clone(), d.brief.goal.clone())).collect()
+    }
+
+    #[test]
+    fn plans_are_checked() {
+        let good = Plan { steps: vec!["Add a --verbose flag to cli.py".into(), "Document the flag in README.md".into()] };
+        assert!(validate_plan(&good, MAX_DELEGATIONS).is_empty());
+        assert_eq!(validate_plan(&Plan { steps: vec![] }, MAX_DELEGATIONS).len(), 1);
+        let short = Plan { steps: vec!["fix".into()] };
+        assert!(validate_plan(&short, MAX_DELEGATIONS)[0].contains("too short"));
+        let vague = Plan { steps: vec!["Do the same as before for the tests".into()] };
+        assert!(validate_plan(&vague, MAX_DELEGATIONS)[0].contains("vague"));
+        let many = Plan { steps: (0..13).map(|i| format!("Write the test file number {i}")).collect() };
+        assert!(validate_plan(&many, MAX_DELEGATIONS)[0].contains("the limit is 12"));
+        assert!(validate_plan(&good, 1)[0].contains("only 1 more"));
+    }
+
+    #[test]
+    fn a_plan_lists_every_step_before_any_worker() {
+        let c = mem();
+        c.execute("INSERT INTO messages VALUES ('L', 'user', 'do it', '2026-01-01T00:00:00Z')", []).unwrap();
+        assert!(!planned_since_last_prompt(&c, "L").unwrap());
+        save_plan(&c, "L", &["Add a --verbose flag to cli.py".into(), "Document the flag in README.md".into(), "Add a test for the verbose flag".into()]).unwrap();
+        assert!(planned_since_last_prompt(&c, "L").unwrap());
+        let all = list(&c, "L").unwrap();
+        assert_eq!(
+            statuses(&all),
+            vec![
+                (1, "planned".into(), "Add a --verbose flag to cli.py".into()),
+                (2, "planned".into(), "Document the flag in README.md".into()),
+                (3, "planned".into(), "Add a test for the verbose flag".into()),
+            ]
+        );
+        assert!(all.iter().all(|d| d.planned && d.worker_id.is_none() && d.started_at.is_none()));
+        // Planned steps aren't workers yet: they don't count to the limit.
+        assert_eq!(started_since_last_prompt(&c, "L").unwrap(), 0);
+        assert!(steps_summary(&all).contains("Step 2 (planned): Document the flag"));
+
+        // New work takes the first planned step; continue_step can name another.
+        let mut b = brief();
+        assert_eq!(planned_target(&b, &all).map(|d| d.step), Some(1));
+        b.continue_step = Some(3);
+        assert_eq!(planned_target(&b, &all).map(|d| d.step), Some(3));
+
+        // Step 1 starts: same row, same place in the list.
+        let id = all[0].id.clone();
+        c.execute(
+            "UPDATE delegations SET worker_id = 'W1', status = 'passed', started_at = '2026-01-01T00:01:00Z' WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+        assert_eq!(started_since_last_prompt(&c, "L").unwrap(), 1);
+        let all = list(&c, "L").unwrap();
+        assert_eq!(all[0].worker_title.as_deref(), Some("Worker one"));
+        b.continue_step = None;
+        assert_eq!(planned_target(&b, &all).map(|d| d.step), Some(2));
+
+        // A new plan replaces only the steps not started yet.
+        save_plan(&c, "L", &["Write the README section on flags".into()]).unwrap();
+        let all = list(&c, "L").unwrap();
+        assert_eq!(
+            statuses(&all),
+            vec![(1, "passed".into(), "Add a --verbose flag to cli.py".into()), (2, "planned".into(), "Write the README section on flags".into())]
+        );
+
+        // Stopping drops what's left.
+        assert_eq!(drop_plan(&c, "L", "the task leader was stopped").unwrap(), 1);
+        let all = list(&c, "L").unwrap();
+        assert_eq!(all[1].status, "stopped");
+        assert_eq!(all[1].error.as_deref(), Some("the task leader was stopped"));
+        assert!(planned_target(&b, &all).is_none());
     }
 
     #[test]
