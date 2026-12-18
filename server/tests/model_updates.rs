@@ -77,16 +77,13 @@ impl H {
         let llama = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let llama_port = llama.local_addr().unwrap().port();
         tokio::spawn(common::mock_llama::serve(llama, Default::default()));
-        let sd = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let sd_port = sd.local_addr().unwrap().port();
-        tokio::spawn(common::mock_sd::serve(sd, Default::default()));
         let dir = std::env::temp_dir().join(format!("relay-upd-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("data")).unwrap();
         let cfg_path = dir.join("data/config.toml");
         std::fs::write(
             &cfg_path,
             format!(
-                "bind = \"127.0.0.1:0\"\n[llama]\nport = {llama_port}\n[images]\nport = {sd_port}\n[push]\nenabled = false\n"
+                "bind = \"127.0.0.1:0\"\n[llama]\nport = {llama_port}\n[push]\nenabled = false\n"
             ),
         )
         .unwrap();
@@ -145,14 +142,11 @@ async fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
 async fn offers_and_installs_newer_model_versions() {
     let files: Files = Default::default();
     set(&files, "acme/Tiny-GGUF", "tiny-Q4_K_M.gguf", b"chat-v1");
-    set(&files, "Comfy-Org/z_image_turbo", "split_files/vae/ae.safetensors", b"vae-v2");
-    set(&files, "someone/styles", "style.safetensors", b"style-v1");
     let hf = mock_hf(files.clone()).await;
     // SAFETY: only this test (its own binary) talks to Hugging Face.
     unsafe { std::env::set_var("RELAY_HF_URL", &hf) };
     let h = H::start().await;
     let chat = h.dir.join("data/models/acme/Tiny-GGUF/tiny-Q4_K_M.gguf");
-    let own = h.dir.join("data/image-models");
 
     // A model downloaded through Relay is current.
     let (s, v) = h
@@ -160,52 +154,33 @@ async fn offers_and_installs_newer_model_versions() {
         .await;
     assert_eq!(s, 202, "{v}");
     wait_for("the download", || chat.is_file()).await;
-    let (s, v) = h
-        .post(
-            "/images/hub/download",
-            json!({"repo": "someone/styles", "file": "style.safetensors", "category": "loras"}),
-        )
-        .await;
-    assert_eq!(s, 202, "{v}");
-    wait_for("the image file download", || own.join("loras/style.safetensors").is_file()).await;
-    // A starter file from before Relay kept notes, a different size from
-    // the one upstream: it's out of date.
-    std::fs::create_dir_all(own.join("vae")).unwrap();
-    std::fs::write(own.join("vae/ae.safetensors"), b"vae-v1-old").unwrap();
+    assert!(h.check().await.is_empty());
 
+    // A new version upstream (same size) is offered.
+    set(&files, "acme/Tiny-GGUF", "tiny-Q4_K_M.gguf", b"chat-v2");
     let ups = h.check().await;
     assert_eq!(ups.len(), 1, "{ups:?}");
-    assert_eq!(ups[0]["kind"], "image");
-    assert_eq!(ups[0]["path"], "vae/ae.safetensors");
-    assert_eq!(ups[0]["repo"], "Comfy-Org/z_image_turbo");
+    assert_eq!(ups[0]["kind"], "chat");
+    assert_eq!(ups[0]["name"], "tiny-Q4_K_M.gguf");
+    assert_eq!(ups[0]["repo"], "acme/Tiny-GGUF");
+    assert_eq!(ups[0]["size_bytes"], 7);
+    let path = ups[0]["path"].as_str().unwrap().to_string();
 
     // Skipping it: not offered again until it changes again.
-    let (s, v) = h.post("/models/updates/skip", json!({"path": "vae/ae.safetensors"})).await;
+    let (s, v) = h.post("/models/updates/skip", json!({"path": path})).await;
     assert_eq!(s, 200, "{v}");
     assert!(h.check().await.is_empty());
 
-    // New versions upstream, same size or not.
-    set(&files, "acme/Tiny-GGUF", "tiny-Q4_K_M.gguf", b"chat-v2");
-    set(&files, "someone/styles", "style.safetensors", b"style-v2-bigger");
+    // Another new version, a different size.
+    set(&files, "acme/Tiny-GGUF", "tiny-Q4_K_M.gguf", b"chat-v3-bigger");
     let ups = h.check().await;
-    assert_eq!(ups.len(), 2, "{ups:?}");
-    let chat_up = ups.iter().find(|u| u["kind"] == "chat").unwrap();
-    assert_eq!(chat_up["name"], "tiny-Q4_K_M.gguf");
-    assert_eq!(chat_up["repo"], "acme/Tiny-GGUF");
-    assert_eq!(chat_up["size_bytes"], 7);
-    let path = chat_up["path"].as_str().unwrap().to_string();
+    assert_eq!(ups.len(), 1, "{ups:?}");
 
     // Updating swaps the new version in and settles it.
     let (s, v) = h.post("/models/updates/apply", json!({"path": path})).await;
     assert_eq!(s, 202, "{v}");
     assert_eq!(v["download"]["repo"], "acme/Tiny-GGUF");
-    wait_for("the swap", || std::fs::read(&chat).unwrap() == b"chat-v2").await;
-    let (s, v) = h.post("/models/updates/apply", json!({"path": "loras/style.safetensors"})).await;
-    assert_eq!(s, 202, "{v}");
-    wait_for("the image swap", || {
-        std::fs::read(own.join("loras/style.safetensors")).unwrap() == b"style-v2-bigger"
-    })
-    .await;
+    wait_for("the swap", || std::fs::read(&chat).unwrap() == b"chat-v3-bigger").await;
     for _ in 0..100 {
         let (_, v) = h.req(reqwest::Method::GET, "/models/updates", None).await;
         if v["updates"].as_array().unwrap().is_empty() {

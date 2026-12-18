@@ -9,9 +9,7 @@
 //! from then on its hash is compared.
 //!
 //! Where a file came from: chat models are saved as
-//! `<library>/<owner>/<repo>/<path in repo>`, so the path says it. Image
-//! model files are saved as `<image-models>/<category>/<name>`, so their
-//! origin is noted at download time (starter models' files are known).
+//! `<library>/<owner>/<repo>/<path in repo>`, so the path says it.
 //!
 //! Checks run once a day in the background, or on demand from the app.
 
@@ -47,13 +45,6 @@ pub struct Version {
     pub size: u64,
 }
 
-/// Where an image model file came from.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Origin {
-    pub repo: String,
-    pub path: String,
-}
-
 /// One file of an update.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UpdateFile {
@@ -68,10 +59,9 @@ pub struct UpdateFile {
 /// A model with a newer version on Hugging Face.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Update {
-    /// "chat" or "image".
+    /// Always "chat".
     pub kind: String,
-    /// The model: a chat model's (first) file, or an image model file's id
-    /// ("diffusion_models/x.gguf").
+    /// The model's (first) file.
     pub path: String,
     pub name: String,
     pub repo: String,
@@ -85,8 +75,6 @@ pub struct Update {
 struct Saved {
     /// The version of each file on the PC, keyed `repo:path`.
     known: BTreeMap<String, Version>,
-    /// Image model files' origin, keyed by id (`category/name`).
-    image_origins: BTreeMap<String, Origin>,
     checked_at: Option<chrono::DateTime<chrono::Utc>>,
     updates: Vec<Update>,
     /// Repositories that couldn't be checked last time, and why.
@@ -215,49 +203,6 @@ pub fn chat_models(dirs: &[PathBuf]) -> Vec<Local> {
     out
 }
 
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-
-/// Image model files in Relay's image model folder whose origin is known.
-fn image_files(own: &Path, origins: &BTreeMap<String, Origin>) -> Vec<Local> {
-    use crate::imagegen::hub::STARTERS;
-    let mut out = Vec::new();
-    for cat in crate::imagegen::engine::MODEL_CATEGORIES {
-        let Ok(rd) = std::fs::read_dir(own.join(cat)) else {
-            continue;
-        };
-        let mut names: Vec<(String, PathBuf)> = rd
-            .flatten()
-            .filter(|e| e.path().is_file())
-            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-            .collect();
-        names.sort();
-        for (name, path) in names {
-            let id = format!("{cat}/{name}");
-            let origin = origins.get(&id).cloned().or_else(|| {
-                STARTERS
-                    .iter()
-                    .flat_map(|s| s.small.iter().chain(s.big))
-                    .find(|f| f.category == *cat && file_name(f.path) == name)
-                    .map(|f| Origin {
-                        repo: f.repo.to_string(),
-                        path: f.path.to_string(),
-                    })
-            });
-            let Some(o) = origin else { continue };
-            out.push(Local {
-                kind: "image",
-                path: id,
-                name,
-                repo: o.repo,
-                files: vec![(o.path, path)],
-            });
-        }
-    }
-    out
-}
-
 /// `<file>.update`: where the new version downloads to.
 fn staged(p: &Path) -> PathBuf {
     let mut s = p.as_os_str().to_owned();
@@ -277,10 +222,12 @@ pub struct ModelUpdates {
 impl ModelUpdates {
     pub fn new(cfg: Arc<SharedConfig>) -> Arc<Self> {
         let file = cfg.read(|l| l.data_dir.join("model-updates.json"));
-        let saved = std::fs::read(&file)
+        let mut saved: Saved = std::fs::read(&file)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        // Image models were removed: drop any update noted for one.
+        saved.updates.retain(|u| u.kind == "chat");
         Arc::new(Self {
             cfg,
             file,
@@ -323,17 +270,6 @@ impl ModelUpdates {
         self.with(|s| s.known.extend(found));
     }
 
-    /// Notes where an image model file (`category/name`) came from.
-    pub fn remember_image_origin(&self, id: &str, repo: &str, path: &str) {
-        let o = Origin {
-            repo: repo.to_string(),
-            path: path.to_string(),
-        };
-        self.with(|s| {
-            s.image_origins.insert(id.to_string(), o);
-        });
-    }
-
     pub fn updates(&self) -> Vec<Update> {
         self.read(|s| s.updates.clone())
     }
@@ -352,14 +288,8 @@ impl ModelUpdates {
     }
 
     async fn check_now(&self) -> Result<Vec<Update>> {
-        let (dirs, own) = self.cfg.read(|l| (l.model_dirs(), l.image_models_dir()));
-        let origins = self.read(|s| s.image_origins.clone());
-        let locals = tokio::task::spawn_blocking(move || {
-            let mut v = chat_models(&dirs);
-            v.extend(image_files(&own, &origins));
-            v
-        })
-        .await?;
+        let dirs = self.cfg.read(|l| l.model_dirs());
+        let locals = tokio::task::spawn_blocking(move || chat_models(&dirs)).await?;
 
         let mut trees: HashMap<String, Option<Vec<Value>>> = HashMap::new();
         let mut errors = Vec::new();
@@ -626,24 +556,17 @@ async fn swap_in(s: &AppState, id: &str, u: &Update) -> Result<()> {
         }
     }
     // Free the files: the model can't be using them while they're replaced.
-    if u.kind == "image" {
-        while s.images.busy() {
+    let loaded = |s: &AppState| {
+        let st = s.model.status();
+        st.state != crate::model_manager::ModelState::Idle
+            && !st.model_path.is_empty()
+            && crate::libraries::same_path(Path::new(&st.model_path), Path::new(&u.path))
+    };
+    if loaded(s) {
+        while s.model.in_use() {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
-        s.images.unload().await;
-    } else {
-        let loaded = |s: &AppState| {
-            let st = s.model.status();
-            st.state != crate::model_manager::ModelState::Idle
-                && !st.model_path.is_empty()
-                && crate::libraries::same_path(Path::new(&st.model_path), Path::new(&u.path))
-        };
-        if loaded(s) {
-            while s.model.in_use() {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-            s.model.unload_and_wait().await;
-        }
+        s.model.unload_and_wait().await;
     }
     for f in &u.files {
         let (from, to) = (staged(Path::new(&f.local)), PathBuf::from(&f.local));
@@ -659,9 +582,6 @@ async fn swap_in(s: &AppState, id: &str, u: &Update) -> Result<()> {
                 Err(e) => anyhow::bail!("could not replace {}: {e}", to.display()),
             }
         }
-    }
-    if u.kind == "image" {
-        s.images.files_changed();
     }
     s.model_updates.settle(u);
     tracing::info!("updated {} from {}", u.name, u.repo);
@@ -720,33 +640,5 @@ mod tests {
             ["Q8_0/Qwen3-Q8_0-00001-of-00002.gguf", "Q8_0/Qwen3-Q8_0-00002-of-00002.gguf"]
         );
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn knows_starter_image_files() {
-        let own = std::env::temp_dir().join(format!("relay-upd-img-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(own.join("vae")).unwrap();
-        std::fs::create_dir_all(own.join("loras")).unwrap();
-        std::fs::write(own.join("vae/ae.safetensors"), b"v").unwrap();
-        std::fs::write(own.join("loras/style.safetensors"), b"l").unwrap();
-        std::fs::write(own.join("loras/unknown.safetensors"), b"u").unwrap();
-        let mut origins = BTreeMap::new();
-        origins.insert(
-            "loras/style.safetensors".to_string(),
-            Origin {
-                repo: "someone/styles".into(),
-                path: "style.safetensors".into(),
-            },
-        );
-        let found = image_files(&own, &origins);
-        let ids: Vec<_> = found.iter().map(|l| (l.path.as_str(), l.repo.as_str())).collect();
-        assert_eq!(
-            ids,
-            [
-                ("vae/ae.safetensors", "Comfy-Org/z_image_turbo"),
-                ("loras/style.safetensors", "someone/styles")
-            ]
-        );
-        let _ = std::fs::remove_dir_all(&own);
     }
 }

@@ -771,14 +771,14 @@ export interface HubDownload {
   done_bytes: number;
   state: 'downloading' | 'done' | 'failed' | 'cancelled';
   error?: string | null;
-  /** What it's for: "image:<starter>" or "image-file" for image models; absent for chat models. */
+  /** What it's for, e.g. "update" for a model update; absent for a plain download. */
   group?: string;
 }
 
 /** A downloaded model with a newer version on Hugging Face. */
 export interface ModelUpdate {
-  kind: 'chat' | 'image';
-  /** A chat model's file, or an image model file's id ("vae/ae.safetensors"). */
+  kind: 'chat';
+  /** The model's (first) file. */
   path: string;
   name: string;
   repo: string;
