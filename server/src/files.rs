@@ -285,6 +285,11 @@ pub fn text(dir: &Path, f: &FileRef) -> Option<String> {
     std::fs::read_to_string(dir.join(format!("{}.txt", f.stored))).ok()
 }
 
+/// Where a file's text is saved, when it has any.
+pub fn text_path(dir: &Path, f: &FileRef) -> Option<std::path::PathBuf> {
+    (valid_name(&f.stored) && f.chars > 0).then(|| dir.join(format!("{}.txt", f.stored)))
+}
+
 fn human_size(n: u64) -> String {
     if n >= 1024 * 1024 {
         format!("{:.1} MB", n as f64 / 1024.0 / 1024.0)

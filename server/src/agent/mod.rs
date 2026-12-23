@@ -1184,7 +1184,7 @@ impl AgentManager {
         };
         // Plain chats have no folder: no sandbox and no file tools. Device
         // projects keep their folder on the device, not on this computer.
-        let ctx = if project.is_chats() || device.is_some() {
+        let mut ctx = if project.is_chats() || device.is_some() {
             None
         } else {
             Some(ToolContext {
@@ -1368,6 +1368,9 @@ impl AgentManager {
         let mut repeats = repeat::RepeatGuard::default();
         let mut wrap_up: Option<String> = None;
         let mut wrap_turns = 0;
+        // Whether this run has checked if its new request should start by
+        // folding the chat's earlier work into the summary.
+        let mut fresh_checked = false;
         loop {
             if cancel.is_cancelled() {
                 return Ok(LoopEnd::Stopped);
@@ -1408,8 +1411,21 @@ impl AgentManager {
             let sid = session.id.clone();
             let mut history = self.db.call(move |c| db::all_messages(c, &sid)).await?;
             let mut cleared = self.cleared_upto(&session.id);
-            compact::clear_results(&mut history, cleared);
-            self.load_pictures(&history, &mut pictures).await;
+            let result_cap = compact::result_chars(ctx_tokens);
+            let file_cap = compact::file_chars(ctx_tokens);
+            prepare_history(&mut history, cleared, result_cap);
+            // Attached files longer than what's shown inline can be read in
+            // parts with the file tools.
+            if let Some(c) = ctx.as_mut() {
+                c.sandbox.allow_read_files(
+                    history
+                        .iter()
+                        .flat_map(|m| m.files.iter())
+                        .filter(|f| f.chars > file_cap)
+                        .filter_map(|f| crate::files::text_path(&self.attachments, f)),
+                );
+            }
+            self.load_pictures(&history, &mut pictures, file_cap, ctx.is_some()).await;
             let mut body = request_body(&conf, &system, &history, &tool_defs, &pictures);
             let mut bytes = compact::prompt_bytes(&body);
             // Room kept free for the reply (thinking included): compaction
@@ -1421,7 +1437,14 @@ impl AgentManager {
             };
             let room = ctx_tokens.saturating_sub(reserve) as f64;
             let fixed_tokens = compact::fixed_bytes(&system, &tool_defs) as f64 * tokens_per_byte;
-            let mut summarize = bytes as f64 * tokens_per_byte > room * compact::TRIGGER;
+            // A new request in a long chat: fold the earlier work into the
+            // summary first, so the request starts with room to work.
+            let fresh = !fresh_checked
+                && step == 0
+                && history.last().is_some_and(|m| m.role == "user")
+                && bytes as f64 * tokens_per_byte - fixed_tokens > room * compact::FRESH_START;
+            fresh_checked = true;
+            let mut summarize = !fresh && bytes as f64 * tokens_per_byte > room * compact::TRIGGER;
             if summarize {
                 // First the cheap way: shorten older tool results, which
                 // needs no call to the model. Enough when it frees a good
@@ -1430,7 +1453,7 @@ impl AgentManager {
                 if let Some(upto) = compact::clear_point(&rest).filter(|u| *u > cleared) {
                     cleared = upto;
                     lock(&self.cleared).insert(session.id.clone(), upto);
-                    compact::clear_results(&mut history, upto);
+                    prepare_history(&mut history, upto, result_cap);
                     let before = bytes;
                     body = request_body(&conf, &system, &history, &tool_defs, &pictures);
                     bytes = compact::prompt_bytes(&body);
@@ -1442,15 +1465,20 @@ impl AgentManager {
                     summarize = bytes as f64 * tokens_per_byte > room * compact::AFTER_CLEARING;
                 }
             }
-            if summarize {
-                let keep = (compact::keep_tokens(ctx_tokens, room, fixed_tokens) / tokens_per_byte) as usize;
+            if summarize || fresh {
+                let cut = if fresh {
+                    tracing::info!(session = %session.id, "new request in a long chat: summarizing the earlier work first");
+                    Cut::Fresh
+                } else {
+                    Cut::Keep((compact::keep_tokens(ctx_tokens, room, fixed_tokens) / tokens_per_byte) as usize)
+                };
                 if self
                     .compact(
                         &session.id,
                         &conf,
                         ctx_tokens,
                         tokens_per_byte,
-                        keep,
+                        cut,
                         cleared,
                         cancel,
                     )
@@ -1458,7 +1486,7 @@ impl AgentManager {
                 {
                     let sid = session.id.clone();
                     history = self.db.call(move |c| db::all_messages(c, &sid)).await?;
-                    compact::clear_results(&mut history, cleared);
+                    prepare_history(&mut history, cleared, result_cap);
                     body = request_body(&conf, &system, &history, &tool_defs, &pictures);
                     bytes = compact::prompt_bytes(&body);
                 }
@@ -1525,7 +1553,7 @@ impl AgentManager {
                             &conf,
                             ctx_tokens,
                             tokens_per_byte,
-                            keep,
+                            Cut::Keep(keep),
                             cleared,
                             cancel,
                         )
@@ -2355,8 +2383,8 @@ impl AgentManager {
         lock(&self.cleared).get(session_id).copied().unwrap_or(i64::MIN)
     }
 
-    /// Folds older messages into a summary so the rest fits in `keep_bytes`
-    /// (tool results up to `cleared` count at their cleared size).
+    /// Folds older messages into a summary, cutting where `cut` says (tool
+    /// results up to `cleared` count at their cleared size).
     /// Ok(false) when there's nothing left that can be summarized.
     #[allow(clippy::too_many_arguments)]
     async fn compact(
@@ -2365,15 +2393,21 @@ impl AgentManager {
         conf: &Config,
         ctx_tokens: u64,
         tokens_per_byte: f64,
-        keep_bytes: usize,
+        cut: Cut,
         cleared: i64,
         cancel: &CancellationToken,
     ) -> Result<bool> {
         let sid = session_id.to_string();
         let mut history = self.db.call(move |c| db::all_messages(c, &sid)).await?;
-        compact::clear_results(&mut history, cleared);
+        prepare_history(&mut history, cleared, compact::result_chars(ctx_tokens));
         let (previous, rest) = compact::view(&history);
-        let Some(cut) = compact::choose_cut(&rest, keep_bytes) else {
+        let cut = match cut {
+            Cut::Keep(keep_bytes) => {
+                compact::choose_cut(&rest, keep_bytes, compact::file_chars(ctx_tokens))
+            }
+            Cut::Fresh => compact::fresh_cut(&rest),
+        };
+        let Some(cut) = cut else {
             return Ok(false);
         };
         let covers_upto = rest[cut - 1].id;
@@ -2458,7 +2492,15 @@ impl AgentManager {
 
     /// Reads the pictures the model will see that aren't loaded yet, and
     /// the text of attached files (keyed by their stored names).
-    async fn load_pictures(&self, history: &[Message], cache: &mut HashMap<String, String>) {
+    /// A file's text is cut to `file_chars`; `readable` says whether the
+    /// agent can read the rest with its file tools.
+    async fn load_pictures(
+        &self,
+        history: &[Message],
+        cache: &mut HashMap<String, String>,
+        file_chars: usize,
+        readable: bool,
+    ) {
         let (_, kept) = compact::view(history);
         let wanted: Vec<String> = kept
             .iter()
@@ -2484,7 +2526,17 @@ impl AgentManager {
             out.extend(
                 files
                     .iter()
-                    .filter_map(|f| crate::files::text(&dir, f).map(|t| (f.stored.clone(), t))),
+                    .filter_map(|f| {
+                        let t = crate::files::text(&dir, f)?;
+                        let note = match crate::files::text_path(&dir, f).filter(|_| readable) {
+                            Some(p) => format!(
+                                "The whole text is saved in {}: read the rest with read_file (start_line/end_line) or search it with search_files",
+                                p.display()
+                            ),
+                            None => "Ask the user for the part you need".to_string(),
+                        };
+                        Some((f.stored.clone(), compact::excerpt(&t, file_chars, &note)))
+                    }),
             );
             out
         })
@@ -3147,6 +3199,20 @@ fn continue_prompt(reasoning: &str, looped: bool) -> String {
 
 /// Context kept free for the reply when no max_tokens is set: a quarter of
 /// the context, at most 16k tokens.
+/// Where a summary ends: at the newest messages that fit in so many bytes,
+/// or (for a new request in a long chat) just before the previous reply.
+enum Cut {
+    Keep(usize),
+    Fresh,
+}
+
+/// The stored history as the prompt shows it: big tool results capped,
+/// and older ones (up to `cleared`) shortened.
+fn prepare_history(history: &mut [Message], cleared: i64, result_cap: usize) {
+    compact::cap_results(history, result_cap);
+    compact::clear_results(history, cleared);
+}
+
 fn reply_reserve(ctx_tokens: u64) -> u64 {
     (ctx_tokens / 4).min(16_384)
 }
