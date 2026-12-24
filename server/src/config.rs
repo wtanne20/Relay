@@ -190,7 +190,7 @@ impl ToolToggles {
             "notify" => self.notify,
             "remember" => self.remember,
             // A task leader's tools: only offered in leader and worker chats.
-            "delegate" | "report" => true,
+            "plan" | "delegate" | "report" => true,
             _ => false,
         }
     }

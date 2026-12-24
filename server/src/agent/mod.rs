@@ -1029,6 +1029,11 @@ impl AgentManager {
         if status == "done" && session.kind == leader::KIND_LEADER {
             self.tidy_workers(&session.id).await;
         }
+        // A leader that was stopped or failed won't reach its planned steps.
+        if status != "done" && session.kind == leader::KIND_LEADER {
+            let why = if status == "stopped" { "the task leader was stopped" } else { "the task leader ended with an error" };
+            self.drop_plan(&session.id, why).await;
+        }
         let done_note = lock(&self.running)
             .remove(&session.id)
             .and_then(|t| lock(&t.done_note).take())
@@ -1302,6 +1307,7 @@ impl AgentManager {
                     .and_then(Value::as_str)
                     .is_some_and(|n| leader::LEADER_TOOLS.contains(&n))
             });
+            a.push(leader::plan_definition());
             a.push(leader::definition());
             system.push_str(leader::LEADER_HINT);
             let sid = session.id.clone();
@@ -1885,6 +1891,9 @@ impl AgentManager {
                         self.remember_call(project, call).await
                     } else if custom.is_none() && mcp_tool.is_none() && call.name == leader::REPORT_TOOL {
                         self.report_call(session, call).await
+                    } else if custom.is_none() && mcp_tool.is_none() && call.name == leader::PLAN_TOOL {
+                        // Only writes the leader's own step list.
+                        self.plan_call(session, call).await
                     } else if rule_id.is_some() {
                         decision = AuditDecision::Rule;
                         self.exec_call(session, project, ctx.as_ref(), device.as_ref(), run_call, mcp_tool.as_ref(), approval_mode == ApprovalMode::Never, cancel, &conf.agent.search_api_key).await

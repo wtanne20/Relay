@@ -8,7 +8,8 @@
 //! - tool result  -> a short final answer
 //! - user text mentioning "hello.txt" -> write_file(hello.txt, "hi")
 //! - user text starting with "run:"   -> run_command(<rest>)
-//! - user text "tool:<name> <json>"   -> calls <name> with <json> as arguments
+//! - user text "tool:<name> <json>"   -> calls <name> with <json> as arguments;
+//!   each further line "tool:<name> <json>" is called after the one before
 //! - user text containing "slow"      -> streams text slowly (for stop tests)
 //! - user text containing "steer me"  -> a reply that takes about a second
 //! - user text containing "write code" -> slowly writes a longer app.py
@@ -230,9 +231,9 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
         .and_then(|m| m.pointer("/tool_calls/0/function/name"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    // A task leader given a plain request plans two steps: one that a
-    // worker can do (hello.txt) and one it can't (it never reports), then
-    // sums up. Prompts starting with "tool:" are left to the tests.
+    // A task leader given a plain request plans two steps up front, then
+    // delegates them: one that a worker can do (hello.txt) and one it
+    // can't (it never reports), then sums up. Prompts starting with "tool:" are left to the tests.
     let last_user = messages
         .iter()
         .rposition(|m| m["role"] == "user")
@@ -242,7 +243,9 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
         .and_then(|m| m["content"].as_str())
         .unwrap_or("")
         .to_string();
-    let leading = system.contains("# You are this project's task leader") && !user_text.starts_with("tool:");
+    let leading = system.contains("# You are this project's task leader")
+        && !user_text.starts_with("tool:")
+        && !user_text.starts_with("(Relay)");
     let delegated = messages[last_user..]
         .iter()
         .filter(|m| m["role"] == "tool")
@@ -304,9 +307,16 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
         ));
     } else if leading && edit {
         chunks.extend(text_chunks("Done: step 1's worker updated hello.txt in the same chat, and it passed the checks and the review."));
-    } else if leading && delegated < 2 {
+    } else if leading && delegated == 0 {
+        chunks.push(chunk(json!({"reasoning_content": "Two steps: the file, then a README."}), None));
+        chunks.extend(tool_call_chunks(
+            &format!("call_{n}"),
+            "plan",
+            &json!({"steps": ["Create hello.txt containing the word hi", "Write README.md explaining what hello.txt is for"]}),
+        ));
+    } else if leading && delegated < 3 {
         let quote: String = user_text.split(['.', '\n']).next().unwrap_or("").trim().chars().take(200).collect();
-        let brief = if delegated == 0 {
+        let brief = if delegated == 1 {
             json!({
                 "goal": "Create hello.txt in the project folder containing the word hi.",
                 "files": [],
@@ -332,6 +342,15 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
         chunks.extend(text_chunks(
             "Here's where things stand:\n\n- **hello.txt**: done. It says hi, and it passed Relay's checks and the review.\n- **README.md**: not done. The worker said it was finished, but Relay's check found no README.md, so I didn't count it.\n\nWant me to try the README again as a smaller step?",
         ));
+    } else if let Some(line) = (role == "tool" && user_text.starts_with("tool:"))
+        .then(|| user_text.lines().filter(|l| l.starts_with("tool:")).nth(delegated))
+        .flatten()
+    {
+        // The next scripted call of a "tool:" prompt.
+        let rest = &line["tool:".len()..];
+        let (name, args) = rest.trim().split_once(' ').unwrap_or((rest.trim(), "{}"));
+        let args: Value = serde_json::from_str(args).unwrap_or_else(|_| json!({}));
+        chunks.extend(tool_call_chunks(&format!("call_{n}"), name, &args));
     } else if role == "tool" && worker && last_tool != "report" {
         let changed: Vec<String> = messages
             .iter()
@@ -355,6 +374,7 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
     } else {
         let lower = content.to_lowercase();
         if let Some(rest) = content.strip_prefix("tool:") {
+            let rest = rest.lines().next().unwrap_or("");
             let (name, args) = rest.trim().split_once(' ').unwrap_or((rest.trim(), "{}"));
             let args: Value = serde_json::from_str(args).unwrap_or_else(|_| json!({}));
             chunks.extend(tool_call_chunks(&format!("call_{n}"), name, &args));
@@ -375,6 +395,7 @@ async fn chat(State(s): State<Arc<MockState>>, axum::Json(body): axum::Json<Valu
                 &json!({"query": q.trim()}),
             ));
         } else if let Some(rest) = content.strip_prefix("tool:") {
+            let rest = rest.lines().next().unwrap_or("");
             let (name, args) = rest.trim().split_once(' ').unwrap_or((rest.trim(), "{}"));
             let args: Value = serde_json::from_str(args).unwrap_or_else(|_| json!({}));
             chunks.extend(tool_call_chunks(&format!("call_{n}"), name, &args));
