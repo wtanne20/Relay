@@ -158,7 +158,7 @@ export const colors = {
 
 export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 };
 /** M3 shape scale. */
-export const radius = { xs: 4, sm: 8, md: 12, lg: 16, xl: 28, pill: 999 };
+export const radius = { xs: 4, sm: 8, md: 12, lg: 16, xl: 28, pill: 999, /** Cards and list groups, everywhere. */ group: 20 };
 /** Minimum touch target. */
 export const touch = 48;
 
@@ -166,19 +166,24 @@ export const mono = Platform.select({ ios: 'Menlo', android: 'monospace', defaul
 /** Serif display face for greetings, like Claude's app. */
 export const serif = Platform.select({ ios: 'Georgia', android: 'serif', default: 'Georgia, serif' }) as string;
 
-/** M3 type scale (system font: Roboto on Android, SF on iOS). */
+/**
+ * M3 type scale (system font: Roboto on Android, SF on iOS). Body text uses
+ * tighter letter spacing than M3's defaults: it reads calmer at the same size.
+ */
 export const type = {
   displaySmall: { fontSize: 34, lineHeight: 42, fontFamily: serif, color: m3.onSurface },
   headlineMedium: { fontSize: 28, lineHeight: 36, fontFamily: serif, color: m3.onSurface },
   headlineSmall: { fontSize: 24, lineHeight: 32, color: m3.onSurface },
   titleLarge: { fontSize: 22, lineHeight: 28, color: m3.onSurface },
-  titleMedium: { fontSize: 16, lineHeight: 24, fontWeight: '500' as const, letterSpacing: 0.15, color: m3.onSurface },
+  titleMedium: { fontSize: 16, lineHeight: 24, fontWeight: '500' as const, letterSpacing: 0, color: m3.onSurface },
   titleSmall: { fontSize: 14, lineHeight: 20, fontWeight: '500' as const, letterSpacing: 0.1, color: m3.onSurface },
-  bodyLarge: { fontSize: 16, lineHeight: 24, letterSpacing: 0.15, color: m3.onSurface },
-  bodyMedium: { fontSize: 14, lineHeight: 20, letterSpacing: 0.25, color: m3.onSurfaceVariant },
-  bodySmall: { fontSize: 12, lineHeight: 16, letterSpacing: 0.4, color: m3.onSurfaceVariant },
+  bodyLarge: { fontSize: 16, lineHeight: 24, letterSpacing: 0, color: m3.onSurface },
+  bodyMedium: { fontSize: 14, lineHeight: 20, letterSpacing: 0.1, color: m3.onSurfaceVariant },
+  bodySmall: { fontSize: 12, lineHeight: 17, letterSpacing: 0.2, color: m3.onSurfaceVariant },
   labelLarge: { fontSize: 14, lineHeight: 20, fontWeight: '500' as const, letterSpacing: 0.1, color: m3.onSurface },
   labelMedium: { fontSize: 12, lineHeight: 16, fontWeight: '500' as const, letterSpacing: 0.5, color: m3.onSurface },
+  /** Section headers above groups, on every screen and in the sidebar. */
+  section: { fontSize: 14, lineHeight: 20, fontWeight: '500' as const, letterSpacing: 0.1, color: m3.onSurfaceVariant },
 };
 
 export const statusColor: Record<SessionStatus, string> = {

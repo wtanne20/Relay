@@ -5,7 +5,7 @@ import { Platform } from 'react-native';
 
 import type { RelayClient } from './api';
 import { loadPushPrefs, savePushPrefs } from './storage';
-import { setWatchEnabled, watchAvailable } from './watch';
+import { checkInBackground, notificationsAllowed, setWatchEnabled, watchAlways, watchAvailable } from './watch';
 
 /** Show notifications while the app is open too. */
 export function configureNotificationHandler() {
@@ -17,6 +17,67 @@ export function configureNotificationHandler() {
       shouldSetBadge: false,
     }),
   });
+  if (Platform.OS === 'web') return;
+  // Allow and Deny buttons on "needs your approval" notifications; the
+  // server tags those with this category. Answered without opening the app.
+  Notifications.setNotificationCategoryAsync(APPROVAL_CATEGORY, [
+    { identifier: DENY_ACTION, buttonTitle: 'Deny', options: { opensAppToForeground: false, isDestructive: true } },
+    { identifier: APPROVE_ACTION, buttonTitle: 'Allow', options: { opensAppToForeground: false } },
+  ]).catch(() => undefined);
+  // A Reply box on the agent's questions (the quick replies themselves stay
+  // on the PC, so they aren't in a push).
+  Notifications.setNotificationCategoryAsync(QUESTION_CATEGORY, [
+    {
+      identifier: REPLY_ACTION,
+      buttonTitle: 'Reply',
+      textInput: { submitButtonTitle: 'Send', placeholder: 'Your answer' },
+      options: { opensAppToForeground: false },
+    },
+  ]).catch(() => undefined);
+}
+
+export const QUESTION_CATEGORY = 'question';
+export const REPLY_ACTION = 'reply';
+export const APPROVAL_CATEGORY = 'approval';
+export const APPROVE_ACTION = 'approve';
+export const DENY_ACTION = 'deny';
+
+/**
+ * Answers an approval from a notification's Allow or Deny button. Returns
+ * false when the response isn't one of those buttons.
+ */
+export async function answerFromNotification(
+  client: RelayClient,
+  response: Notifications.NotificationResponse,
+): Promise<boolean> {
+  const action = response.actionIdentifier;
+  if (action === REPLY_ACTION) {
+    const data = response.notification.request.content.data as
+      | { session_id?: unknown; question_id?: unknown }
+      | undefined;
+    const text = response.userText?.trim();
+    if (typeof data?.session_id !== 'string' || typeof data?.question_id !== 'string' || !text) return false;
+    try {
+      await client.answerQuestion(data.session_id, data.question_id, text);
+    } catch {
+      // No longer waiting, or the PC is out of reach: the chat shows it when opened.
+    }
+    Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => undefined);
+    return true;
+  }
+  if (action !== APPROVE_ACTION && action !== DENY_ACTION) return false;
+  const data = response.notification.request.content.data as
+    | { session_id?: unknown; tool_call_id?: unknown }
+    | undefined;
+  if (typeof data?.session_id !== 'string' || typeof data?.tool_call_id !== 'string') return false;
+  try {
+    await client.answerApproval(data.session_id, data.tool_call_id, action === APPROVE_ACTION ? 'approve' : 'deny');
+  } catch {
+    // Already answered somewhere else, or the PC is out of reach: the chat
+    // still shows the question when opened.
+  }
+  Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => undefined);
+  return true;
 }
 
 /**
@@ -60,6 +121,8 @@ export async function enablePush(client: RelayClient): Promise<string> {
     // No push service: the phone watches running chats itself.
     await savePushPrefs({ enabled: true, token: null });
     setWatchEnabled(true);
+    await checkInBackground(client);
+    await watchAlways(client);
     return 'local';
   }
   if (!pid) {
@@ -98,9 +161,17 @@ export async function disablePush(client: RelayClient | null): Promise<void> {
 export async function refreshPushRegistration(client: RelayClient): Promise<void> {
   const prefs = await loadPushPrefs();
   if (!prefs.enabled) return;
+  if (watchAvailable) {
+    // Nothing to register. Ask for permission (Android 13 and later show
+    // nothing without it) whenever Android still lets us, then keep watching
+    // for tasks started anywhere and check in now and then as a backstop.
+    await notificationsAllowed(true);
+    await checkInBackground(client);
+    await watchAlways(client);
+    return;
+  }
   const perm = await Notifications.getPermissionsAsync();
   if (!perm.granted && prefs.token === null) return; // never set up; don't prompt on launch
-  if (watchAvailable) return; // nothing to register
   try {
     await enablePush(client);
   } catch {

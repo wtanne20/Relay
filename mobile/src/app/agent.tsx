@@ -5,13 +5,20 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Group, NavRow, NumberRow, SectionTitle, Segmented, TextRow, ToggleRow } from '../components/SettingsControls';
 import { m3, radius, space, type } from '../components/theme';
-import { Banner, Button, Icon, type IconName } from '../components/ui';
+import { Banner, Button, Icon } from '../components/ui';
 import { alert } from '../components/Dialogs';
 import { describeError } from '../lib/api';
 import { usePageStyle } from '../lib/layout';
 import { useConnection } from '../lib/connection';
 import { basename } from '../lib/format';
-import type { AgentSettings, ApprovalMode, Settings, SettingsResponse, SkillInfo } from '../lib/types';
+import type {
+  AgentSettings,
+  ApprovalMode,
+  Settings,
+  SettingsResponse,
+  SkillInfo,
+  WorkerCleanup,
+} from '../lib/types';
 
 const APPROVAL_OPTIONS: { value: ApprovalMode; label: string }[] = [
   { value: 'never', label: 'Never' },
@@ -39,19 +46,22 @@ const THINKING_HINT: Record<ThinkingMode, string> = {
 const thinkingMode = (a: AgentSettings): ThinkingMode =>
   !a.thinking ? 'off' : a.brief_thinking === false ? 'full' : 'brief';
 
+const CLEANUP_OPTIONS: { value: WorkerCleanup; label: string }[] = [
+  { value: 'keep', label: 'Keep' },
+  { value: 'archive', label: 'Archive' },
+  { value: 'delete', label: 'Delete' },
+];
+const CLEANUP_HINT: Record<WorkerCleanup, string> = {
+  keep: "A task leader's worker chats stay in the project's list.",
+  archive:
+    'When a task leader answers, the worker chats of steps that passed move to Archived. Asking for changes to a step brings its chat back.',
+  delete:
+    'When a task leader answers, the worker chats of steps that passed are deleted. Failed steps are kept so you can see why.',
+};
+
 /** Choices for unloading an unused model; 0 keeps it loaded. */
 const UNLOAD_MINUTES = [0, 5, 15, 30, 60];
 const COMMON_CACHE = ['f16', 'q8_0', 'q4_0'];
-
-const TOOL_ICONS: Record<string, IconName> = {
-  list_dir: 'folder-outline',
-  read_file: 'file-document-outline',
-  write_file: 'file-plus-outline',
-  edit_file: 'file-edit-outline',
-  run_command: 'console',
-  web_search: 'magnify',
-  fetch_url: 'web',
-};
 
 function same(a: unknown, b: unknown) {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -125,6 +135,12 @@ export default function AgentSettingsScreen() {
     for (const k of Object.keys(draft) as (keyof Settings)[]) {
       if (!same(draft[k], saved[k])) (patch as Record<string, unknown>)[k] = draft[k];
     }
+    // Tools are turned on and off on their own screen, which saves right
+    // away; don't send back the copy loaded here.
+    if (patch.agent) {
+      const { tools: _tools, ...agent } = patch.agent;
+      (patch as Record<string, unknown>).agent = agent;
+    }
     setSaving(true);
     try {
       const res = await client.patchSettings(patch);
@@ -197,6 +213,14 @@ export default function AgentSettingsScreen() {
             options={APPROVAL_OPTIONS}
             onChange={(v) => set('agent', { approval: v })}
           />
+          {a.approval !== 'never' ? (
+            <NavRow
+              icon="shield-check-outline"
+              label="Always allowed"
+              value="Commands, folders and sites it doesn't ask about"
+              onPress={() => router.push('/approvals')}
+            />
+          ) : null}
           <Segmented
             label="Thinking"
             icon="head-lightbulb-outline"
@@ -204,6 +228,14 @@ export default function AgentSettingsScreen() {
             value={thinkingMode(a)}
             options={THINKING_OPTIONS}
             onChange={(v) => set('agent', { thinking: v !== 'off', brief_thinking: v !== 'full' })}
+          />
+          <Segmented
+            label="Finished worker chats"
+            icon="broom"
+            hint={CLEANUP_HINT[a.finished_workers ?? 'archive']}
+            value={a.finished_workers ?? 'archive'}
+            options={CLEANUP_OPTIONS}
+            onChange={(v) => set('agent', { finished_workers: v })}
           />
           <NumberRow
             label="Max steps per prompt"
@@ -231,16 +263,12 @@ export default function AgentSettingsScreen() {
 
         <SectionTitle title="Tools" />
         <Group>
-          {meta.tools.map((t) => (
-            <ToggleRow
-              key={t.name}
-              label={t.description}
-              hint={t.name}
-              icon={TOOL_ICONS[t.name]}
-              value={a.tools[t.name]}
-              onChange={(v) => set('agent', { tools: { ...a.tools, [t.name]: v } })}
-            />
-          ))}
+          <NavRow
+            icon="wrench-outline"
+            label="Tools"
+            value="See, turn off and add the tools the agent can use"
+            onPress={() => router.push('/tools')}
+          />
           <TextRow
             label="Brave Search API key"
             icon="key-outline"
@@ -366,7 +394,7 @@ export default function AgentSettingsScreen() {
           <NumberRow
             label="GPU layers"
             icon="expansion-card-variant"
-            hint={vram ? '99 puts the whole model on the GPU.' : 'No GPU found: 0 runs on the CPU.'}
+            hint={vram ? '99 puts as much of the model on the GPU as fits.' : 'No GPU found: 0 runs on the CPU.'}
             value={l.gpu_layers}
             min={0}
             max={999}
@@ -377,7 +405,7 @@ export default function AgentSettingsScreen() {
           <Segmented
             label="Unload when unused"
             icon="power-sleep"
-            hint="Frees the GPU for other apps. Loading again takes a few seconds when you open a chat."
+            hint="Frees the GPU for other apps. Loading again takes a few seconds the next time you send a message."
             value={String(l.idle_unload_minutes ?? 15)}
             options={unloadOptions(l.idle_unload_minutes ?? 15)}
             onChange={(v) => set('llama', { idle_unload_minutes: Number(v) })}
@@ -424,10 +452,16 @@ export default function AgentSettingsScreen() {
         <SectionTitle title="Prompt and skills" />
         <Group>
           <NavRow label="System prompt" icon="text-box-outline" onPress={() => router.push('/system-prompt')} />
+          <NavRow
+            label="Browse skills"
+            value="Install skills from GitHub collections"
+            icon="storefront-outline"
+            onPress={() => router.push({ pathname: '/browse', params: { tab: 'skills' } })}
+          />
           {skills && skills.length === 0 ? (
             <View style={styles.note}>
               <Text style={[type.bodyMedium, styles.grow]}>
-                No skills found. Add SKILL.md folders to the skills folder next to config.toml, or to LM Studio's skills
+                No skills found. Browse skills to install some, or add SKILL.md folders to the skills folder next to config.toml or to LM Studio's skills
                 folder.
               </Text>
             </View>

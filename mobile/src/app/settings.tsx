@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Image,
+  Linking,
   Platform,
   Pressable,
   RefreshControl,
@@ -14,6 +15,7 @@ import {
 } from 'react-native';
 
 import { ModelStatusBar } from '../components/ModelStatusBar';
+import { useModelUpdates } from '../components/ModelUpdates';
 import { Group, NavRow, SectionTitle, ToggleRow } from '../components/SettingsControls';
 import { ACCENTS, type AccentId, accent, m3, onAccentChange, setAccent, space, type } from '../components/theme';
 import { Sheet } from '../components/Sheet';
@@ -22,11 +24,13 @@ import { Banner, Button, Field, Icon, type IconName } from '../components/ui';
 import { alert } from '../components/Dialogs';
 import { describeError } from '../lib/api';
 import { useConnection } from '../lib/connection';
-import { desktop, isDesktop } from '../lib/desktop';
+import { desktop, desktopPlatform, isDesktop } from '../lib/desktop';
 import { usePageStyle } from '../lib/layout';
 import { formatDuration } from '../lib/format';
 import { disablePush, enablePush, pushSupported } from '../lib/push';
-import { watchAvailable } from '../lib/watch';
+import * as Notifications from 'expo-notifications';
+import { alwaysAvailable, checkAvailable, setWatchAlways, watchAlwaysPref, watchAvailable } from '../lib/watch';
+import { NotificationCheck } from '../components/NotificationCheck';
 import { loadPushPrefs } from '../lib/storage';
 import type { ServerInfo } from '../lib/types';
 
@@ -217,8 +221,14 @@ export default function SettingsScreen() {
   const [push, setPush] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
+  /** Android blocked Relay's notifications (asked and refused, or turned off in settings). */
+  const [blocked, setBlocked] = useState(false);
+  const [always, setAlways] = useState(true);
   const [restarting, setRestarting] = useState(false);
   const page = usePageStyle(760);
+  const updates = useModelUpdates(client);
+  const updateCount = (kind: 'chat' | 'image') => updates.data?.updates.filter((u) => u.kind === kind).length ?? 0;
+  const updateNote = (n: number) => (n === 1 ? '1 update available' : `${n} updates available`);
   // Push notifications and pairing settings belong to the phone app.
   const phone = Platform.OS !== 'web';
 
@@ -236,12 +246,22 @@ export default function SettingsScreen() {
     useCallback(() => {
       setFocused(true);
       load();
+      updates.reload();
       return () => setFocused(false);
-    }, [load]),
+    }, [load, updates.reload]),
   );
 
   useEffect(() => {
-    loadPushPrefs().then((p) => setPush(p.enabled && (p.token !== null || watchAvailable)));
+    (async () => {
+      const p = await loadPushPrefs();
+      const perm = Platform.OS === 'web' ? null : await Notifications.getPermissionsAsync().catch(() => null);
+      const granted = perm?.granted ?? false;
+      // On only when it can actually show something: a push token, or the
+      // watcher with Android's permission.
+      setBlocked(!!perm && !granted && perm.status === 'denied');
+      setPush(p.enabled && (p.token !== null || (watchAvailable && granted)));
+      setAlways(await watchAlwaysPref());
+    })().catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -255,7 +275,13 @@ export default function SettingsScreen() {
     setPushError(null);
     try {
       if (on) {
+        const perm = await Notifications.getPermissionsAsync();
+        if (!perm.granted && !perm.canAskAgain) {
+          setBlocked(true);
+          throw new Error('Notifications are turned off for Relay in Android settings. Turn them on there, then try again.');
+        }
         await enablePush(client);
+        setBlocked(false);
         setPush(true);
       } else {
         await disablePush(client);
@@ -343,7 +369,7 @@ export default function SettingsScreen() {
         <NavRow
           icon="chip"
           label="Choose model"
-          value="The model Relay loads by default, and tags"
+          value={updateCount('chat') ? updateNote(updateCount('chat')) : 'The model Relay loads by default, and tags'}
           onPress={() => router.push('/models')}
         />
         <NavRow
@@ -358,7 +384,27 @@ export default function SettingsScreen() {
           value="Find and download models from Hugging Face"
           onPress={() => router.push('/hub')}
         />
+        <NavRow
+          icon="call-split"
+          label="Model routing"
+          value="A small model for quick questions, a big one for real work"
+          onPress={() => router.push('/routing')}
+        />
+        <NavRow
+          icon="speedometer"
+          label="Speed and memory"
+          value="Tokens per second, and memory use on each computer"
+          onPress={() => router.push('/stats')}
+        />
         <NavRow icon="restart" label={restarting ? 'Restarting model…' : 'Restart model'} onPress={restartModel} />
+        <NavRow
+          icon="palette-outline"
+          label="Image models"
+          value={
+            updateCount('image') ? updateNote(updateCount('image')) : 'Picture models, their folders, and the image engine'
+          }
+          onPress={() => router.push('/image-models')}
+        />
       </Group>
 
       <SectionTitle title="Agent" />
@@ -366,8 +412,20 @@ export default function SettingsScreen() {
         <NavRow
           icon="robot-outline"
           label="Agent settings"
-          value="Sampling, tools, approvals"
+          value="Sampling, thinking, approvals"
           onPress={() => router.push('/agent')}
+        />
+        <NavRow
+          icon="wrench-outline"
+          label="Tools"
+          value="See, turn off and add the tools the agent can use"
+          onPress={() => router.push('/tools')}
+        />
+        <NavRow
+          icon="storefront-outline"
+          label="Browse and install"
+          value="Skills, ready-made tools and MCP servers"
+          onPress={() => router.push('/browse')}
         />
         <NavRow
           icon="text-box-outline"
@@ -375,10 +433,34 @@ export default function SettingsScreen() {
           value="Instructions the agent always follows"
           onPress={() => router.push('/system-prompt')}
         />
+        <NavRow
+          icon="shield-check-outline"
+          label="Always allowed"
+          value="Commands, folders and sites the agent doesn't ask about"
+          onPress={() => router.push('/approvals')}
+        />
+        <NavRow
+          icon="history"
+          label="Activity"
+          value="Everything the agent did, and who allowed it"
+          onPress={() => router.push('/activity')}
+        />
       </Group>
 
       <SectionTitle title="Projects" />
       <Group>
+        <NavRow
+          icon="laptop"
+          label="Computers"
+          value="The brain, and computers linked to it"
+          onPress={() => router.push('/devices')}
+        />
+        <NavRow
+          icon="file-search-outline"
+          label="Your documents"
+          value="Folders the agent can search and cite, on any computer"
+          onPress={() => router.push('/documents')}
+        />
         <FolderSetting
           setting="projects_folder"
           icon="folder-home-outline"
@@ -405,6 +487,32 @@ export default function SettingsScreen() {
               onChange={togglePush}
               disabled={pushBusy || !pushSupported()}
             />
+            {push && alwaysAvailable ? (
+              <ToggleRow
+                icon="lightning-bolt-outline"
+                label="Notify within seconds"
+                hint={
+                  always
+                    ? 'Relay keeps a quiet "Ready" notification so it hears about tasks started on your PC or by a schedule right away. Turn off to save a little battery; then tasks you didn\'t start on this phone notify within 15 minutes or so.'
+                    : 'Off: tasks you start on this phone notify right away; others within 15 minutes or so.'
+                }
+                value={always}
+                onChange={(on) => {
+                  setAlways(on);
+                  setWatchAlways(client, on).catch(() => undefined);
+                }}
+              />
+            ) : null}
+            {checkAvailable ? <NotificationCheck on={push} always={always} /> : null}
+            {blocked && watchAvailable && !checkAvailable ? (
+              <View style={styles.note}>
+                <Icon name="bell-off-outline" size={18} color={m3.warning} />
+                <Text style={[type.bodyMedium, styles.grow]}>
+                  Android is blocking Relay's notifications, so none can show.
+                </Text>
+                <Button title="Open settings" variant="text" onPress={() => Linking.openSettings()} />
+              </View>
+            ) : null}
             {!pushSupported() ? (
               <View style={styles.note}>
                 <Icon name="information-outline" size={18} color={m3.onSurfaceVariant} />
@@ -518,7 +626,7 @@ export default function SettingsScreen() {
         />
       )}
       <Text style={[type.bodySmall, styles.footer]}>
-        Relay {isDesktop ? 'for Windows' : 'for phone'} {Constants.expoConfig?.version ?? ''}
+        Relay {desktopPlatform ? `for ${desktopPlatform}` : 'for phone'} {Constants.expoConfig?.version ?? ''}
       </Text>
     </ScrollView>
   );
