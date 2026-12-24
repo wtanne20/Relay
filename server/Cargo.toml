@@ -1,6 +1,6 @@
 [package]
 name = "relay"
-version = "1.0.30"
+version = "1.0.31"
 description = "Relay: personal coding-agent server backed by llama.cpp"
 edition = "2024"
 
