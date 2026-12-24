@@ -606,7 +606,7 @@ their files, so it can route later edits even after its own chat was summarized.
 A leader's steps, oldest first, or for a worker chat the step it belongs to (`parent`).
 
 ```json
-{ "kind": "leader", "active": 0, "limit": 12, "parent": null,
+{ "kind": "leader", "active": 0, "limit": 12, "parent": null, "asked_at": "…",
   "delegations": [{ "id": "…", "leader_id": "…", "worker_id": "…", "worker_title": "Create hello.txt…",
     "brief": { "goal": "…", "files": [], "user_words": ["…"], "constraints": [], "done_when": [{ "kind": "file_exists", "path": "hello.txt" }] },
     "status": "passed", "report": { "status": "done", "changed_files": ["hello.txt"], "summary": "…", "uncertain": [] },
@@ -616,6 +616,10 @@ A leader's steps, oldest first, or for a worker chat the step it belongs to (`pa
 
 `status` is `planned` (in the plan, no worker yet: `worker_id` and `started_at` are null), `queued`, `running`, `checking`, `verifying`, `passed`, `failed` or `stopped`. The leader's WebSocket
 also gets a `delegation` event (`{"type": "delegation", "delegation": {…}}`) on every change.
+
+`asked_at` is when the user sent the message that the latest steps answer: the newest user message at or before the
+newest step was planned or started (`""` if none). The steps panel lists the steps from then on, and folds older ones
+into "Earlier steps".
 
 ### `GET /sessions/{id}`
 
