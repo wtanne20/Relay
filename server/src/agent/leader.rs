@@ -1025,6 +1025,25 @@ fn last_prompt(c: &Connection, leader_id: &str) -> Result<String> {
         .unwrap_or_default())
 }
 
+/// When the user sent the message that the latest steps answer: the
+/// newest user message at or before the newest step was planned or
+/// started ("" if none). The steps panel shows the steps from then on and
+/// folds the older ones away, so a long chat's list doesn't keep growing.
+/// A message with no work after it yet keeps the previous ask's steps.
+pub fn current_ask(c: &Connection, leader_id: &str) -> Result<String> {
+    Ok(c
+        .query_row(
+            "SELECT MAX(m.created_at) FROM messages m
+             WHERE m.session_id = ?1 AND m.role = 'user' AND m.created_at <=
+               (SELECT MAX(COALESCE(d.started_at, d.created_at)) FROM delegations d WHERE d.leader_id = ?1)",
+            [leader_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .unwrap_or_default())
+}
+
 /// Workers started since the user's latest message to the leader.
 fn started_since_last_prompt(c: &Connection, leader_id: &str) -> Result<usize> {
     let since = last_prompt(c, leader_id)?;
@@ -1933,6 +1952,22 @@ mod tests {
         let many = Plan { steps: (0..13).map(|i| format!("Write the test file number {i}")).collect() };
         assert!(validate_plan(&many, MAX_DELEGATIONS)[0].contains("the limit is 12"));
         assert!(validate_plan(&good, 1)[0].contains("only 1 more"));
+    }
+
+    #[test]
+    fn the_current_ask_is_the_one_the_latest_steps_answer() {
+        let c = mem();
+        assert_eq!(current_ask(&c, "L").unwrap(), "");
+        c.execute("INSERT INTO messages VALUES ('L', 'user', 'first', '2026-01-01T00:00:00Z')", []).unwrap();
+        save_plan(&c, "L", &["Add a --verbose flag to cli.py".into()]).unwrap();
+        c.execute("UPDATE delegations SET created_at = '2026-01-01T00:00:05Z'", []).unwrap();
+        assert_eq!(current_ask(&c, "L").unwrap(), "2026-01-01T00:00:00Z");
+        // A message with no work after it keeps showing the steps it follows.
+        c.execute("INSERT INTO messages VALUES ('L', 'user', 'thanks', '2026-01-01T00:10:00Z')", []).unwrap();
+        assert_eq!(current_ask(&c, "L").unwrap(), "2026-01-01T00:00:00Z");
+        // Work after it makes it the current ask.
+        c.execute("UPDATE delegations SET status = 'running', started_at = '2026-01-01T00:10:03Z'", []).unwrap();
+        assert_eq!(current_ask(&c, "L").unwrap(), "2026-01-01T00:10:00Z");
     }
 
     #[test]

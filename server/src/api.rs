@@ -2925,6 +2925,7 @@ async fn list_delegations(
             };
             let list = crate::agent::leader::list(c, &id)?;
             let parent = crate::agent::leader::for_worker(c, &id)?;
+            let asked_at = crate::agent::leader::current_ask(c, &id)?;
             let active = list
                 .iter()
                 .filter(|d| matches!(d.status.as_str(), "queued" | "running" | "checking" | "verifying"))
@@ -2935,6 +2936,7 @@ async fn list_delegations(
                 "active": active,
                 "parent": parent,
                 "limit": crate::agent::leader::MAX_DELEGATIONS,
+                "asked_at": asked_at,
             })))
         })
         .await?

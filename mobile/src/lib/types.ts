@@ -201,6 +201,8 @@ export interface Delegations {
   /** For a worker chat: the step it belongs to. */
   parent: Delegation | null;
   limit: number;
+  /** When the user sent the message the latest steps answer ("" if none). Older steps fold away. */
+  asked_at?: string;
 }
 
 export interface RecentSession extends Session {
