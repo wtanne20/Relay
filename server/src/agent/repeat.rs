@@ -102,6 +102,123 @@ fn hash<T: Hash + ?Sized>(v: &T) -> u64 {
     h.finish()
 }
 
+/// Failed attempts at one target, by any method, before Relay tells the
+/// model to stop and say what is blocking it.
+pub const FAIL_NUDGE: usize = 5;
+/// Failed attempts at one target before the run is wound up.
+pub const FAIL_STOP: usize = 8;
+
+/// Catches a model that keeps trying new ways at something that can't work:
+/// a download a firewall blocks, a site that wants a login, a tool that isn't
+/// installed. Each try is a different call (curl, then Python, then raw
+/// sockets), so [`RepeatGuard`] never sees the same call twice. Failures are
+/// counted by what they were aimed at: the web host named in the call, or
+/// else the tool and the first line of its error.
+#[derive(Default)]
+pub struct FailureGuard {
+    failures: HashMap<String, usize>,
+    stuck_on: Option<(String, usize)>,
+}
+
+impl FailureGuard {
+    /// After a call ran: notes a failure, and returns a note to add to the
+    /// result once the same target has failed [`FAIL_NUDGE`] times.
+    pub fn ran(&mut self, name: &str, arguments: &str, output: &str, is_error: bool) -> Option<String> {
+        if !failed(name, output, is_error) {
+            return None;
+        }
+        let mut targets = hosts(arguments);
+        if targets.is_empty() {
+            targets.push(format!("{name}: {}", error_line(output)));
+        }
+        let mut worst: Option<(String, usize)> = None;
+        for t in targets {
+            let n = self.failures.entry(t.clone()).or_default();
+            *n += 1;
+            if worst.as_ref().is_none_or(|(_, w)| *n > *w) {
+                worst = Some((t, *n));
+            }
+        }
+        let (target, n) = worst?;
+        if n >= FAIL_STOP {
+            self.stuck_on = Some((target.clone(), n));
+        }
+        (n == FAIL_NUDGE).then(|| {
+            format!(
+                "\n\n(Relay: this is failed attempt {n} at {target} in this task, by different methods. Stop looking for another way around it. Read the errors above for the reason (a block or warning page, a login, a firewall, something missing), then say what is blocking you and what you need, and carry on with the rest of the work or give your answer.)"
+            )
+        })
+    }
+
+    /// What the model kept failing at, once it reached [`FAIL_STOP`].
+    pub fn stuck(&self) -> Option<String> {
+        self.stuck_on
+            .as_ref()
+            .map(|(t, n)| format!("{n} attempts at {t} failed, by different methods"))
+    }
+}
+
+/// Whether a tool result is a failure.
+fn failed(name: &str, output: &str, is_error: bool) -> bool {
+    if is_error {
+        return true;
+    }
+    let head = output.trim_start();
+    match name {
+        "run_command" => {
+            head.starts_with("timed out")
+                || head
+                    .strip_prefix("exit_code: ")
+                    .and_then(|r| r.split_whitespace().next())
+                    .is_some_and(|c| c != "0")
+        }
+        _ => head.starts_with("error:"),
+    }
+}
+
+/// Web hosts a call names: in URLs, and in Python socket calls such as
+/// `create_connection(('example.com', 443))`.
+fn hosts(arguments: &str) -> Vec<String> {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)(?:\b[a-z][a-z0-9+.-]*://(?:[^/@\s"'\\]*@)?|\(\s*\\?["']\s*)((?:[a-z0-9-]+\.)+[a-z]{2,})"#,
+        )
+        .expect("host pattern")
+    });
+    let mut out: Vec<String> = Vec::new();
+    for c in RE.captures_iter(arguments) {
+        let h = c[1].to_ascii_lowercase();
+        let h = h.strip_prefix("www.").map(str::to_string).unwrap_or(h);
+        if !out.contains(&h) {
+            out.push(h);
+        }
+    }
+    out
+}
+
+/// The first telling line of a failed result, without numbers, so the same
+/// error from different attempts counts as one target.
+fn error_line(output: &str) -> String {
+    let line = output
+        .lines()
+        .map(str::trim)
+        .find(|l| {
+            !l.is_empty()
+                && !l.starts_with("exit_code:")
+                && !l.starts_with("---")
+                && !l.starts_with("At line:")
+                && !l.starts_with("Traceback")
+                && !l.starts_with("File \"")
+        })
+        .unwrap_or("");
+    let plain: String = line
+        .chars()
+        .filter(|c| !c.is_ascii_digit())
+        .take(80)
+        .collect();
+    plain.trim().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +284,50 @@ mod tests {
             assert!(g.refuse("run_command", CMD).is_some());
         }
         assert!(g.exhausted());
+    }
+
+    #[test]
+    fn many_ways_at_one_blocked_host_are_caught() {
+        let mut g = FailureGuard::default();
+        let tries = [
+            ("run_command", r#"{"command":"curl.exe -sSL https://git.example.st/a/SHA256SUMS.txt"}"#, "exit_code: 35\n--- stdout ---\n--- stderr ---\ncurl: (35) schannel failed"),
+            ("fetch_url", r#"{"url":"https://git.example.st/a/SHA256SUMS.txt"}"#, "error: could not load"),
+            ("run_command", r#"{"command":"python -c \"import urllib.request; urllib.request.urlopen('https://GIT.example.st/x')\""}"#, "exit_code: 1\n--- stderr ---\nTraceback"),
+            ("run_command", r#"{"command":"python -c \"import socket; s=socket.create_connection(('git.example.st',443))\""}"#, "exit_code: 1\n"),
+        ];
+        for (name, args, out) in tries {
+            assert!(g.ran(name, args, out, false).is_none());
+        }
+        let note = g.ran("fetch_url", r#"{"url":"http://git.example.st/b"}"#, "error: blocked", false);
+        assert!(note.is_some_and(|n| n.contains("git.example.st")));
+        assert!(g.stuck().is_none());
+        for _ in FAIL_NUDGE..FAIL_STOP {
+            g.ran("fetch_url", r#"{"url":"http://git.example.st/b"}"#, "error: blocked", false);
+        }
+        assert!(g.stuck().is_some_and(|s| s.contains("git.example.st")));
+    }
+
+    #[test]
+    fn successes_and_other_targets_do_not_count() {
+        let mut g = FailureGuard::default();
+        for i in 0..20 {
+            let args = format!(r#"{{"url":"https://site{i}.example.com/"}}"#);
+            assert!(g.ran("fetch_url", &args, "error: 404", false).is_none());
+            assert!(g.ran("run_command", r#"{"command":"cargo build"}"#, "exit_code: 0\nok", false).is_none());
+        }
+        assert!(g.stuck().is_none());
+    }
+
+    #[test]
+    fn the_same_error_without_a_host_counts_as_one_target() {
+        let mut g = FailureGuard::default();
+        let mut noted = false;
+        for i in 0..FAIL_STOP {
+            let args = format!(r#"{{"command":"tool{i} --build"}}"#);
+            let out = format!("exit_code: 1\n--- stderr ---\nerror: linker `link.exe` not found (code {i})");
+            noted |= g.ran("run_command", &args, &out, false).is_some();
+        }
+        assert!(noted);
+        assert!(g.stuck().is_some());
     }
 }
