@@ -84,7 +84,7 @@ export function ModelUpdatesCard({
   onUpdated,
 }: {
   client: RelayClient;
-  kind: 'chat' | 'image';
+  kind: 'chat';
   updates: Hook;
   onUpdated?: () => void;
 }) {

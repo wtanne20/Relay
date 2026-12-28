@@ -5,15 +5,9 @@ import { BackHandler, Platform } from 'react-native';
 import { CHATS_ID } from './types';
 
 /** Where leaving a chat should land: the list of chats it belongs to. */
-export type ChatParent =
-  | { kind: 'project'; id: string; name: string }
-  | { kind: 'images'; id: string; name: string };
+export type ChatParent = { kind: 'project'; id: string; name: string };
 
 type StackRoute = { name: string; params?: Record<string, unknown> };
-
-function routeFor(parent: ChatParent) {
-  return parent.kind === 'images' ? 'images/[id]' : 'project/[id]';
-}
 
 /**
  * Returns a function that leaves the current chat for its project's list
@@ -48,7 +42,7 @@ export function useLeaveChat(parent: ChatParent | null): () => void {
       return;
     }
 
-    const name = routeFor(p);
+    const name = 'project/[id]';
     let at = -1;
     for (let i = here - 1; i >= 0; i--) {
       const r = active[i];
@@ -69,7 +63,7 @@ export function useLeaveChat(parent: ChatParent | null): () => void {
       return;
     }
 
-    router.replace({ pathname: `/${name}` as '/project/[id]', params: { id: p.id, name: p.name } });
+    router.replace({ pathname: '/project/[id]', params: { id: p.id, name: p.name } });
   }, [navigation]);
 
   useFocusEffect(
