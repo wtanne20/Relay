@@ -3257,7 +3257,15 @@ pub fn to_openai_messages(
         }
     };
     let mut answered: HashSet<String> = HashSet::new();
-    for m in history {
+    // The model's thinking on the steps of the request it is working on goes
+    // back with those steps (templates such as Qwen's keep it after the last
+    // user message and drop it before). Without it the model sees its own
+    // earlier steps with no thinking and stops thinking after the first one.
+    let current = history
+        .iter()
+        .rposition(|m| m.role == "user")
+        .map_or(0, |i| i + 1);
+    for (i, m) in history.iter().enumerate() {
         match m.role.as_str() {
             "summary" => {}
             "tool" => {
@@ -3275,6 +3283,11 @@ pub fn to_openai_messages(
                     continue;
                 }
                 let mut v = json!({"role": "assistant", "content": m.content});
+                if i >= current {
+                    if let Some(r) = m.reasoning.as_deref().filter(|r| !r.trim().is_empty()) {
+                        v["reasoning_content"] = json!(r);
+                    }
+                }
                 if !m.tool_calls.is_empty() {
                     v["tool_calls"] = Value::Array(
                         m.tool_calls
@@ -3454,5 +3467,39 @@ mod tests {
             ["system", "user", "assistant", "tool", "tool", "user"]
         );
         assert_eq!(out[4]["tool_call_id"], "2");
+    }
+
+    #[test]
+    fn thinking_goes_back_only_for_the_current_request() {
+        let call = |id: &str| ToolCall {
+            id: id.into(),
+            name: "list_dir".into(),
+            arguments: "{}".into(),
+        };
+        let mut old = msg("assistant", "");
+        old.reasoning = Some("old plan".into());
+        old.tool_calls = vec![call("1")];
+        let mut old_result = msg("tool", "ok");
+        old_result.tool_call_id = Some("1".into());
+        let mut now = msg("assistant", "");
+        now.reasoning = Some("new plan".into());
+        now.tool_calls = vec![call("2")];
+        let mut now_result = msg("tool", "ok");
+        now_result.tool_call_id = Some("2".into());
+        let mut quiet = msg("assistant", "done");
+        quiet.reasoning = Some("  ".into());
+        let h = vec![
+            msg("user", "first"),
+            old,
+            old_result,
+            msg("user", "second"),
+            now,
+            now_result,
+            quiet,
+        ];
+        let out = to_openai_messages("sys", &h, &HashMap::new());
+        assert!(out[2].get("reasoning_content").is_none());
+        assert_eq!(out[5]["reasoning_content"], "new plan");
+        assert!(out[7].get("reasoning_content").is_none());
     }
 }
