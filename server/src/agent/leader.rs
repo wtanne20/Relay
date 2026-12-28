@@ -661,7 +661,7 @@ You plan and hand work to workers; you don't do the work yourself. Each worker i
 - You can read files to plan, but you can't change them or run commands: workers do that.\n\
 - When every step has passed (or you have to stop), answer the user: what was done, which steps passed, and anything that failed or is uncertain.\n";
 
-pub const WORKER_HINT: &str = "\n# You are a worker\nA task leader gave you one task. Do just that task, check it, then call report once and stop. Your final reply can be one short line.\n";
+pub const WORKER_HINT: &str = "\n# You are a worker\nA task leader gave you one task. Do just that task, check it, then call report once and stop. Your final reply can be one short line. If something your task doesn't ask you to fix blocks you (a download or site that fails, a login, a missing tool or file), don't look for ways around it: call report with status blocked, saying what is blocked and what is needed, so the leader can ask the user.\n";
 
 // ---------- the verify step ----------
 
