@@ -227,7 +227,7 @@ export default function SettingsScreen() {
   const [restarting, setRestarting] = useState(false);
   const page = usePageStyle(760);
   const updates = useModelUpdates(client);
-  const updateCount = (kind: 'chat' | 'image') => updates.data?.updates.filter((u) => u.kind === kind).length ?? 0;
+  const updateCount = updates.data?.updates.length ?? 0;
   const updateNote = (n: number) => (n === 1 ? '1 update available' : `${n} updates available`);
   // Push notifications and pairing settings belong to the phone app.
   const phone = Platform.OS !== 'web';
@@ -369,7 +369,7 @@ export default function SettingsScreen() {
         <NavRow
           icon="chip"
           label="Choose model"
-          value={updateCount('chat') ? updateNote(updateCount('chat')) : 'The model Relay loads by default, and tags'}
+          value={updateCount ? updateNote(updateCount) : 'The model Relay loads by default, and tags'}
           onPress={() => router.push('/models')}
         />
         <NavRow
@@ -397,14 +397,6 @@ export default function SettingsScreen() {
           onPress={() => router.push('/stats')}
         />
         <NavRow icon="restart" label={restarting ? 'Restarting model…' : 'Restart model'} onPress={restartModel} />
-        <NavRow
-          icon="palette-outline"
-          label="Image models"
-          value={
-            updateCount('image') ? updateNote(updateCount('image')) : 'Picture models, their folders, and the image engine'
-          }
-          onPress={() => router.push('/image-models')}
-        />
       </Group>
 
       <SectionTitle title="Agent" />

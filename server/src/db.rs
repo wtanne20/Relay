@@ -273,7 +273,6 @@ pub fn open_connection(path: &Path) -> Result<Connection> {
     crate::knowledge::ensure_schema(&conn)?;
     crate::tasks::ensure_schema(&conn)?;
     crate::agent::leader::ensure_schema(&conn)?;
-    crate::imagegen::store::ensure_schema(&conn)?;
     Ok(conn)
 }
 

@@ -20,7 +20,7 @@ Owner wants mockups to fit the view, zoom, and flip through several, like Claude
   Titles come from each block's `<title>`. MOCKUP_HINT tells the model to do one block per screen.
 - Desktop frame also measures scrollHeight: the viewer shows the whole page, the chat card the first screen.
 - Phone: the PC draws mockups at 2x (`--force-device-scale-factor=2`), so zooming stays sharp.
-- Sent pictures and image-chat pictures open in the same viewer and flip through each other.
+- Sent pictures open in the same viewer and flip through each other.
 
 ## Builds trimmed to Windows, Arch and Proot (2026-11-15)
 
