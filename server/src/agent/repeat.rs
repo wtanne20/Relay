@@ -118,16 +118,35 @@ pub const FAIL_STOP: usize = 8;
 pub struct FailureGuard {
     failures: HashMap<String, usize>,
     stuck_on: Option<(String, usize)>,
+    /// Web hosts named in script files the model wrote, by file name, so
+    /// running `powershell -File try.ps1` counts against the host inside.
+    scripts: HashMap<String, Vec<String>>,
 }
 
 impl FailureGuard {
     /// After a call ran: notes a failure, and returns a note to add to the
     /// result once the same target has failed [`FAIL_NUDGE`] times.
     pub fn ran(&mut self, name: &str, arguments: &str, output: &str, is_error: bool) -> Option<String> {
-        if !failed(name, output, is_error) {
+        if matches!(name, "write_file" | "edit_file") {
+            self.note_script(arguments);
             return None;
         }
         let mut targets = hosts(arguments);
+        let args = arguments.to_ascii_lowercase();
+        for (file, named) in &self.scripts {
+            if args.contains(file.as_str()) {
+                for h in named {
+                    if !targets.contains(h) {
+                        targets.push(h.clone());
+                    }
+                }
+            }
+        }
+        // A script often prints its errors and still exits 0.
+        let web_failure = !targets.is_empty() && looks_failed(output);
+        if !failed(name, output, is_error) && !web_failure {
+            return None;
+        }
         if targets.is_empty() {
             targets.push(format!("{name}: {}", error_line(output)));
         }
@@ -148,6 +167,41 @@ impl FailureGuard {
                 "\n\n(Relay: this is failed attempt {n} at {target} in this task, by different methods. Stop looking for another way around it. Read the errors above for the reason (a block or warning page, a login, a firewall, something missing), then say what is blocking you and what you need, and carry on with the rest of the work or give your answer.)"
             )
         })
+    }
+
+    fn note_script(&mut self, arguments: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(arguments) else {
+            return;
+        };
+        let Some(path) = v.get("path").and_then(Value::as_str) else {
+            return;
+        };
+        let file = path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(path)
+            .to_ascii_lowercase();
+        let text = ["content", "new_text"]
+            .iter()
+            .filter_map(|k| v.get(*k).and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let named = hosts(&text);
+        if file.is_empty() {
+            return;
+        }
+        if named.is_empty() {
+            if v.get("content").is_some() {
+                self.scripts.remove(&file);
+            }
+        } else {
+            let entry = self.scripts.entry(file).or_default();
+            for h in named {
+                if !entry.contains(&h) {
+                    entry.push(h);
+                }
+            }
+        }
     }
 
     /// What the model kept failing at, once it reached [`FAIL_STOP`].
@@ -174,6 +228,17 @@ fn failed(name: &str, output: &str, is_error: bool) -> bool {
         }
         _ => head.starts_with("error:"),
     }
+}
+
+/// Whether output that exited 0 still reads like a failed web request.
+fn looks_failed(output: &str) -> bool {
+    let o = output.to_ascii_lowercase();
+    [
+        "error", "exception", "failed", "could not", "refused", "timed out", "http 000",
+        "http 4", "http 5", "status 4", "status 5", "403", "404", "429",
+    ]
+    .iter()
+    .any(|w| o.contains(w))
 }
 
 /// Web hosts a call names: in URLs, and in Python socket calls such as
@@ -305,6 +370,20 @@ mod tests {
             g.ran("fetch_url", r#"{"url":"http://git.example.st/b"}"#, "error: blocked", false);
         }
         assert!(g.stuck().is_some_and(|s| s.contains("git.example.st")));
+    }
+
+    #[test]
+    fn a_script_counts_against_the_host_inside_it() {
+        let mut g = FailureGuard::default();
+        for i in 0..FAIL_NUDGE {
+            let write = format!(r#"{{"path":"scripts/try{i}.ps1","content":"Invoke-WebRequest https://blocked.example.st/sums.txt"}}"#);
+            assert!(g.ran("write_file", &write, "wrote it", false).is_none());
+            let run = format!(r#"{{"command":"powershell -File W:\\p\\scripts\\try{i}.ps1"}}"#);
+            let note = g.ran("run_command", &run, "exit_code: 0\n--- stdout ---\nERROR: The underlying connection was closed", false);
+            assert_eq!(note.is_some(), i + 1 == FAIL_NUDGE, "try {i}");
+        }
+        let ok = r#"{"command":"powershell -File scripts\\try0.ps1"}"#;
+        assert!(g.ran("run_command", ok, "exit_code: 0\nall good", false).is_none());
     }
 
     #[test]
