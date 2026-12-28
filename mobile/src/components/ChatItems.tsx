@@ -27,6 +27,7 @@ const TOOL_ICON: Record<string, IconName> = {
   search_documents: 'file-search-outline',
   read_document: 'file-document-outline',
   notify: 'bell-ring-outline',
+  plan: 'format-list-checks',
   delegate: 'sitemap-outline',
   report: 'clipboard-check-outline',
 };
@@ -445,6 +446,7 @@ function stepsSummary(calls: ToolCall[]): string {
     'search_documents',
     'read_document',
     'notify',
+    'plan',
     'delegate',
     'report',
   );
@@ -464,6 +466,7 @@ function stepsSummary(calls: ToolCall[]): string {
   if (n('list_dir')) parts.push(`listed ${plural(n('list_dir'), 'folder')}`);
   if (n('remember')) parts.push(`saved ${plural(n('remember'), 'note')} to the project memory`);
   if (n('notify')) parts.push(`notified you ${n('notify') === 1 ? 'once' : `${n('notify')} times`}`);
+  if (n('plan')) parts.push(n('plan') === 1 ? 'planned the steps' : `planned the steps ${n('plan')} times`);
   if (n('delegate')) parts.push(`handed ${plural(n('delegate'), 'step')} to a worker`);
   if (n('report')) parts.push('reported back to the task leader');
   if (calls.length > known) parts.push(plural(calls.length - known, 'other step'));
@@ -558,6 +561,8 @@ function WorkGroup({
   const thoughts = parts.filter((p) => p.kind === 'thought');
   // One step handed to a worker: its line names the step and how it went.
   const handoff = calls.length === 1 && calls[0].name === 'delegate' ? handoffOf(calls[0], results.get(calls[0].id), running) : null;
+  // A lone plan says how many steps it lists.
+  const planned = calls.length === 1 && calls[0].name === 'plan' ? toolSummary(calls[0], results.get(calls[0].id), running) : null;
   if (!active && !calls.length) {
     // Only thinking: the usual "Thought for 12s" row.
     const seconds = thoughts.reduce<number | undefined>(
@@ -589,7 +594,7 @@ function WorkGroup({
           <Icon name="check-circle-outline" size={16} color={m3.outline} />
         )}
         <Text style={[type.bodyMedium, styles.stepsText]} numberOfLines={1}>
-          {active ? status : handoff ? handoff.text : stepsSummary(calls)}
+          {active ? status : handoff ? handoff.text : (planned ?? stepsSummary(calls))}
         </Text>
         {parts.length ? <Icon name={open ? 'chevron-up' : 'chevron-down'} size={18} color={m3.outline} /> : null}
       </Pressable>

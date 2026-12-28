@@ -63,6 +63,17 @@ impl Sandbox {
         self
     }
 
+    /// Lets the agent read these files too (attached files' saved text).
+    /// Ones already allowed or missing are skipped.
+    pub fn allow_read_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for p in paths {
+            let Ok(path) = dunce::canonicalize(&p) else { continue };
+            if !self.extra.iter().any(|e| e.path == path) {
+                self.extra.push(Extra { path, file: true, write: false });
+            }
+        }
+    }
+
     fn allowed(&self, p: &Path, access: Access) -> bool {
         if p.starts_with(&self.root) {
             return true;
@@ -292,6 +303,27 @@ mod tests {
                 .is_err()
         );
         assert!(sb.resolve_for_write(p.to_str().unwrap()).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn attached_files_are_read_only() {
+        let base = tmp("att");
+        let proj = base.join("proj");
+        let att = base.join("attachments");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&att).unwrap();
+        std::fs::write(att.join("a.log.txt"), "log").unwrap();
+        std::fs::write(att.join("other.txt"), "other").unwrap();
+        let mut sb = Sandbox::new(&proj, &[]).unwrap();
+        let a = att.join("a.log.txt");
+        sb.allow_read_files([a.clone(), a.clone(), att.join("missing.txt")]);
+        assert_eq!(sb.extra.len(), 1);
+        let p = a.to_string_lossy().into_owned();
+        assert!(sb.resolve_existing(&p, Access::Read).is_ok());
+        assert!(sb.resolve_for_write(&p).is_err());
+        // Other attachments stay out of reach.
+        assert!(sb.resolve_existing(&att.join("other.txt").to_string_lossy(), Access::Read).is_err());
         std::fs::remove_dir_all(&base).unwrap();
     }
 

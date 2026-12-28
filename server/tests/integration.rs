@@ -2901,8 +2901,25 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
             {"kind": "file_contains", "path": "hello.txt", "text": "hi"}
         ]
     });
+    // New work without a plan is sent back: plan first.
     let (st, _) = prompt(format!("tool:delegate {brief}")).await;
     assert_eq!(st, 202);
+    let result = ws.until_type("tool_result").await;
+    let text = result["content"].as_str().unwrap_or("");
+    assert!(text.starts_with("Plan first"), "{text}");
+    ws.until_status(&["done", "error", "stopped"]).await;
+    let d = h.get(&format!("/sessions/{lid}/delegations")).await;
+    assert_eq!(d["delegations"].as_array().map(Vec::len), Some(0), "{d}");
+
+    // Planned first: the step shows before any worker starts, then the
+    // delegate call fills it in.
+    let plan = json!({"steps": ["Create hello.txt containing the word hi"]});
+    let (st, _) = prompt(format!("tool:plan {plan}\ntool:delegate {brief}")).await;
+    assert_eq!(st, 202);
+    let first = ws.until_type("delegation").await;
+    assert_eq!(first["delegation"]["status"], "planned", "{first}");
+    assert!(first["delegation"]["worker_id"].is_null(), "{first}");
+    let planned_id = first["delegation"]["id"].clone();
     let mut seen = Vec::new();
     let finished = loop {
         let ev = ws.until_type("delegation").await;
@@ -2913,10 +2930,17 @@ async fn task_leader_delegates_checks_and_reviews_each_step() {
         }
     };
     assert_eq!(finished["delegation"]["status"], "passed", "{finished}");
+    assert_eq!(finished["delegation"]["id"], planned_id, "the planned step itself ran");
+    assert!(finished["delegation"]["started_at"].is_string(), "{finished}");
     for s in ["queued", "checking", "verifying"] {
         assert!(seen.iter().any(|x| x == s), "{seen:?}");
     }
-    let result = ws.until_type("tool_result").await;
+    let result = loop {
+        let r = ws.until_type("tool_result").await;
+        if r["name"] == "delegate" {
+            break r;
+        }
+    };
     assert_eq!(result["name"], "delegate");
     let out: Value = serde_json::from_str(
         h.get(&format!("/sessions/{lid}/messages")).await["messages"]
