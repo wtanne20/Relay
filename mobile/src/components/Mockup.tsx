@@ -1,8 +1,7 @@
-import { createElement, useEffect, useState } from 'react';
+import { createContext, useContext, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -12,126 +11,52 @@ import {
   View,
 } from 'react-native';
 
-import { describeError } from '../lib/api';
-import { useConnection } from '../lib/connection';
+import { MediaViewer, type MediaItem } from './MediaViewer';
+import { MockupFrame, isSvg, mockupPage, mockupSize, mockupTitle, useMockupPicture } from './MockupFrame';
 import { colors, m3, mono, radius, space, type } from './theme';
-import { Icon, IconButton } from './ui';
+import { Icon } from './ui';
 
-/** Blocks scripts and every network request; inline styles and data: images only. */
-const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
-const DEFAULT_SIZE = { width: 1280, height: 800 };
-/** Tall mockups (phone screens) are shrunk to this height in the chat. */
-const INLINE_MAX_HEIGHT = 520;
+export { isMockup, mockupPage, mockupSize } from './MockupFrame';
 
-/** HTML and SVG code blocks are drawn as mockups. */
-export function isMockup(lang: string, text: string): boolean {
-  const l = lang.toLowerCase();
-  if (l === 'html' || l === 'svg') return true;
-  return (l === '' || l === 'xml') && /^\s*<svg[\s>]/i.test(text);
+/** Mockups are never drawn taller than this in the chat (most of the screen on a phone). */
+const INLINE_MAX_HEIGHT = 560;
+
+export type MockupBlock = { lang: string; source: string; complete: boolean };
+
+/** Every finished mockup in one reply, so the viewer can flip through them all. */
+export const MockupGallery = createContext<MediaItem[]>([]);
+
+/** The viewer's entry for a finished mockup; `n` counts from 1 within the reply. */
+export function mockupItem(b: MockupBlock, n: number, count: number): MediaItem {
+  return {
+    kind: 'mockup',
+    key: `m${n}:${b.source.length}`,
+    title: mockupTitle(b.source) ?? (count > 1 ? `Mockup ${n}` : 'Mockup'),
+    source: b.source,
+    svg: isSvg(b.lang, b.source),
+  };
 }
 
-const isSvg = (lang: string, text: string) => lang.toLowerCase() === 'svg' || /^\s*<svg[\s>]/i.test(text);
-
-/** The `relay-size` hint (e.g. 390x844 for a phone screen), else a desktop window. */
-export function mockupSize(source: string): { width: number; height: number } {
-  const m = source.match(/relay-size["']?\s+content=["']?(\d+)x(\d+)/i);
-  if (!m) return DEFAULT_SIZE;
-  const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
-  return { width: clamp(Number(m[1]), 240, 2560), height: clamp(Number(m[2]), 240, 4000) };
-}
-
-/** The page to show: the content policy first in <head>, as the server does. */
-export function mockupPage(source: string, svg: boolean): string {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${CSP}"><meta charset="utf-8">`;
-  if (svg) {
-    return `<!doctype html><html><head>${meta}<style>html,body{margin:0;background:#fff}svg{display:block;max-width:100%;height:auto}</style></head><body>${source}</body></html>`;
+/** The live frame (desktop) or the PC's picture (phone), fitted into `width` x `maxHeight`. */
+function Preview({ source, svg, width, maxHeight }: { source: string; svg: boolean; width: number; maxHeight: number }) {
+  const page = useMemo(() => mockupPage(source, svg), [source, svg]);
+  const size = useMemo(() => mockupSize(source), [source]);
+  if (Platform.OS === 'web') {
+    return (
+      <MockupFrame
+        page={page}
+        size={size}
+        scaleFor={(c) => Math.min(1, width / c.width, maxHeight / c.height)}
+        interactive={false}
+        clip
+      />
+    );
   }
-  const head = source.match(/<head(?=[\s>])[^>]*>/i);
-  if (head?.index !== undefined) {
-    const at = head.index + head[0].length;
-    return source.slice(0, at) + meta + source.slice(at);
-  }
-  const html = source.match(/<html(?=[\s>])[^>]*>/i);
-  if (html?.index !== undefined) {
-    const at = html.index + html[0].length;
-    return `${source.slice(0, at)}<head>${meta}</head>${source.slice(at)}`;
-  }
-  return `<!doctype html><html><head>${meta}</head><body>${source}</body></html>`;
+  return <Picture source={source} svg={svg} width={width} maxHeight={maxHeight} />;
 }
 
-/** Live, sandboxed preview for the desktop app: no scripts, no network. */
-function Frame({
-  page,
-  size,
-  width,
-  maxHeight,
-}: {
-  page: string;
-  size: { width: number; height: number };
-  width: number;
-  maxHeight: number;
-}) {
-  const scale = Math.min(1, width / size.width, maxHeight / size.height);
-  return (
-    <View style={{ width: size.width * scale, height: size.height * scale, overflow: 'hidden' }}>
-      {createElement('iframe', {
-        srcDoc: page,
-        sandbox: '',
-        referrerPolicy: 'no-referrer',
-        title: 'Mockup',
-        style: {
-          width: size.width,
-          height: size.height,
-          border: 0,
-          // The wrapper is a flex box: without this the frame shrinks to fit
-          // before it is scaled, and the mockup comes out cut short.
-          flexShrink: 0,
-          background: '#fff',
-          transform: `scale(${scale})`,
-          transformOrigin: '0 0',
-        },
-      })}
-    </View>
-  );
-}
-
-type Rendered = { uri: string; width: number; height: number };
-/** Pictures already drawn this session, by source. */
-const rendered = new Map<string, Rendered>();
-
-/** The phone shows a picture the PC drew. */
-function Picture({
-  source,
-  svg,
-  width,
-  maxHeight,
-}: {
-  source: string;
-  svg: boolean;
-  width: number;
-  maxHeight: number;
-}) {
-  const { client } = useConnection();
-  const key = `${svg ? 's' : 'h'}:${source}`;
-  const [pic, setPic] = useState<Rendered | null>(rendered.get(key) ?? null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (pic || !client) return;
-    let alive = true;
-    client
-      .mockup(source, svg)
-      .then((r) => {
-        const p = { uri: client.mockupUrl(r.id), width: r.width, height: r.height };
-        rendered.set(key, p);
-        if (alive) setPic(p);
-      })
-      .catch((e) => alive && setError(describeError(e)));
-    return () => {
-      alive = false;
-    };
-  }, [client, key, pic, source, svg]);
-
+function Picture({ source, svg, width, maxHeight }: { source: string; svg: boolean; width: number; maxHeight: number }) {
+  const { pic, error } = useMockupPicture(source, svg);
   if (error) {
     return (
       <View style={styles.placeholder}>
@@ -140,7 +65,7 @@ function Picture({
       </View>
     );
   }
-  if (!pic || !client) {
+  if (!pic) {
     return (
       <View style={styles.placeholder}>
         <ActivityIndicator color={m3.primary} />
@@ -151,7 +76,7 @@ function Picture({
   const scale = Math.min(1, width / pic.width, maxHeight / pic.height);
   return (
     <Image
-      source={{ uri: pic.uri, headers: { Authorization: `Bearer ${client.creds.token}` } }}
+      source={{ uri: pic.uri, headers: pic.headers }}
       style={{ width: pic.width * scale, height: pic.height * scale, backgroundColor: '#fff' }}
       resizeMode="contain"
       accessibilityLabel="Mockup"
@@ -159,82 +84,119 @@ function Picture({
   );
 }
 
-function Preview(props: { source: string; svg: boolean; width: number; maxHeight: number }) {
-  const { source, svg, width, maxHeight } = props;
-  if (Platform.OS === 'web') {
-    return <Frame page={mockupPage(source, svg)} size={mockupSize(source)} width={width} maxHeight={maxHeight} />;
-  }
-  return <Picture {...props} />;
-}
-
 /**
- * A mockup the model drew, as a picture card with "Code" and "Full size"
- * buttons. While the block is still streaming it shows progress instead.
+ * Mockups the model drew, as one card: several in a row become a set to
+ * flip through. The picture fits the chat; tap it (or "Open") for the
+ * full-screen viewer, which zooms and flips through every mockup in the
+ * reply. While a block is still streaming it shows progress instead.
  */
-export function MockupCard({ lang, source, complete }: { lang: string; source: string; complete: boolean }) {
+export function MockupCard({ blocks, start }: { blocks: MockupBlock[]; start: number }) {
+  const all = useContext(MockupGallery);
   const [width, setWidth] = useState(0);
+  const [at, setAt] = useState(0);
   const [code, setCode] = useState(false);
-  const [full, setFull] = useState(false);
+  const [open, setOpen] = useState<number | null>(null);
   const win = useWindowDimensions();
-  const svg = isSvg(lang, source);
 
-  if (!complete) {
-    const lines = source.split('\n').length;
-    return (
-      <View style={[styles.card, styles.drawing]}>
-        <ActivityIndicator size="small" color={m3.primary} />
-        <Text style={type.bodyMedium}>Writing a mockup… {lines} lines</Text>
-      </View>
-    );
-  }
+  const done = blocks.filter((b) => b.complete);
+  const writing = blocks.find((b) => !b.complete);
+  const i = Math.min(at, Math.max(0, done.length - 1));
+  const cur = done[i];
+  // The reply's list, or just this card's if the card is on its own.
+  const gallery = all.length ? all : done.map((b, n) => mockupItem(b, n + 1, done.length));
+  const here = all.length ? start + i : i;
+  const title = gallery[here]?.title ?? 'Mockup';
+  const many = done.length > 1;
+  const maxHeight = Math.min(INLINE_MAX_HEIGHT, Math.max(240, win.height * 0.62));
+
+  const progress = writing ? (
+    <View style={[styles.drawing, cur && styles.drawingBelow]}>
+      <ActivityIndicator size="small" color={m3.primary} />
+      <Text style={type.bodyMedium}>
+        Writing {cur ? 'another' : 'a'} mockup… {writing.source.split('\n').length} lines
+      </Text>
+    </View>
+  ) : null;
+
+  if (!cur) return <View style={styles.card}>{progress}</View>;
 
   return (
     <View style={styles.card}>
       <View style={styles.bar}>
         <Icon name="palette-outline" size={16} color={m3.onSurfaceVariant} />
-        <Text style={[type.labelLarge, styles.title]}>Mockup</Text>
+        <Text style={[type.labelLarge, styles.title]} numberOfLines={1}>
+          {title}
+        </Text>
+        {many ? (
+          <View style={styles.pager}>
+            <BarIcon icon="chevron-left" label="Previous mockup" onPress={() => setAt((i - 1 + done.length) % done.length)} />
+            <Text style={[type.labelMedium, styles.barText]}>
+              {i + 1}/{done.length}
+            </Text>
+            <BarIcon icon="chevron-right" label="Next mockup" onPress={() => setAt((i + 1) % done.length)} />
+          </View>
+        ) : null}
         <Pressable onPress={() => setCode((c) => !c)} style={styles.barButton} accessibilityRole="button">
           <Icon name="code-tags" size={16} color={m3.onSurfaceVariant} />
           <Text style={[type.labelMedium, styles.barText]}>{code ? 'Hide code' : 'Code'}</Text>
         </Pressable>
-        <Pressable onPress={() => setFull(true)} style={styles.barButton} accessibilityRole="button">
+        <Pressable
+          onPress={() => setOpen(here)}
+          style={styles.barButton}
+          accessibilityRole="button"
+          accessibilityLabel="Open the mockup full screen"
+        >
           <Icon name="arrow-expand" size={16} color={m3.onSurfaceVariant} />
-          <Text style={[type.labelMedium, styles.barText]}>Full size</Text>
+          <Text style={[type.labelMedium, styles.barText]}>Open</Text>
         </Pressable>
       </View>
-      <View style={styles.stage} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
-        {width > 0 ? <Preview source={source} svg={svg} width={width} maxHeight={INLINE_MAX_HEIGHT} /> : null}
-      </View>
+      <Pressable
+        style={styles.stage}
+        onLayout={(e) => setWidth(e.nativeEvent.layout.width - 2 * space.sm)}
+        onPress={() => setOpen(here)}
+        accessibilityRole="imagebutton"
+        accessibilityLabel={`${title}. Open full screen`}
+      >
+        {width > 0 ? (
+          <Preview key={i} source={cur.source} svg={isSvg(cur.lang, cur.source)} width={width} maxHeight={maxHeight} />
+        ) : null}
+      </Pressable>
+      {many ? (
+        <View style={styles.dots}>
+          {done.map((b, n) => (
+            <Pressable
+              key={n}
+              onPress={() => setAt(n)}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={`Show mockup ${n + 1}`}
+              style={[styles.dot, n === i && styles.dotOn]}
+            />
+          ))}
+        </View>
+      ) : null}
       {code ? (
         <ScrollView horizontal style={styles.code} nestedScrollEnabled>
           <Text selectable style={styles.codeText}>
-            {source}
+            {cur.source}
           </Text>
         </ScrollView>
       ) : null}
-
-      <Modal visible={full} onRequestClose={() => setFull(false)} animationType="fade" transparent>
-        <View style={styles.fullWrap}>
-          <View style={styles.fullBar}>
-            <Text style={[type.titleMedium, styles.grow]}>Mockup</Text>
-            <IconButton icon="close" label="Close" onPress={() => setFull(false)} />
-          </View>
-          <ScrollView contentContainerStyle={styles.fullBody}>
-            <Preview
-              source={source}
-              svg={svg}
-              width={Math.min(win.width - 32, mockupSize(source).width)}
-              maxHeight={100000}
-            />
-          </ScrollView>
-        </View>
-      </Modal>
+      {progress}
+      <MediaViewer items={gallery} index={open} onClose={() => setOpen(null)} />
     </View>
   );
 }
 
+function BarIcon({ icon, label, onPress }: { icon: 'chevron-left' | 'chevron-right'; label: string; onPress: () => void }) {
+  return (
+    <Pressable onPress={onPress} style={styles.barIcon} hitSlop={4} accessibilityRole="button" accessibilityLabel={label}>
+      <Icon name={icon} size={20} color={m3.onSurfaceVariant} />
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
-  grow: { flex: 1 },
   card: {
     marginVertical: space.sm,
     borderRadius: radius.lg,
@@ -244,15 +206,18 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   drawing: { flexDirection: 'row', alignItems: 'center', gap: space.sm, padding: space.md },
+  drawingBelow: { borderTopWidth: 1, borderTopColor: m3.outlineVariant },
   bar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.sm,
+    gap: space.xs,
     paddingLeft: space.md,
     paddingRight: space.xs,
     minHeight: 40,
   },
-  title: { flex: 1, color: m3.onSurfaceVariant },
+  title: { flex: 1, minWidth: 0, color: m3.onSurfaceVariant, marginLeft: space.xs },
+  pager: { flexDirection: 'row', alignItems: 'center' },
+  barIcon: { width: 28, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: radius.sm },
   barButton: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -262,7 +227,16 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   barText: { color: m3.onSurfaceVariant },
-  stage: { backgroundColor: m3.surfaceContainer, alignItems: 'center', paddingVertical: space.sm },
+  stage: { backgroundColor: m3.surfaceContainer, alignItems: 'center', padding: space.sm },
+  dots: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: space.sm,
+    backgroundColor: m3.surfaceContainer,
+  },
+  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: m3.outlineVariant },
+  dotOn: { width: 16, backgroundColor: m3.primary },
   placeholder: {
     width: '100%',
     minHeight: 160,
@@ -274,13 +248,4 @@ const styles = StyleSheet.create({
   },
   code: { maxHeight: 320, backgroundColor: colors.code },
   codeText: { color: m3.onSurface, fontFamily: mono, fontSize: 12, lineHeight: 18, padding: space.md },
-  fullWrap: { flex: 1, backgroundColor: m3.surface },
-  fullBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingLeft: space.lg,
-    paddingTop: space.lg,
-    paddingRight: space.sm,
-  },
-  fullBody: { alignItems: 'center', padding: space.md },
 });

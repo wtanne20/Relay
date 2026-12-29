@@ -440,7 +440,9 @@ pub fn decode_entities(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let Some(semi) = rest[..rest.len().min(12)].find(';') else {
+        // `;` is ASCII, so its byte position is always a char boundary;
+        // slicing at a fixed byte count could land inside a "—".
+        let Some(semi) = rest.bytes().take(12).position(|b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -522,6 +524,14 @@ pub fn format_page(p: &Page) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn entities_next_to_wide_characters_do_not_panic() {
+        // A bare "&" with a "—" across byte 12 used to panic.
+        assert_eq!(super::decode_entities("Q&A — notes"), "Q&A — notes");
+        assert_eq!(super::decode_entities("a&b——————;c"), "a&b——————;c");
+        assert_eq!(super::decode_entities("x &mdash; y &amp; z"), "x — y & z");
+    }
+
     use super::*;
 
     #[test]

@@ -5,11 +5,11 @@ import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-nati
 import { m3, radius, space, type } from './theme';
 import { Icon, type IconName } from './ui';
 
-/** M3 list section header (primary-colored label). */
+/** Section header above a group (same style on every screen). */
 export function SectionTitle({ title, action }: { title: string; action?: { label: string; onPress: () => void } }) {
   return (
     <View style={styles.sectionRow}>
-      <Text style={[type.titleSmall, { color: m3.primary }]}>{title}</Text>
+      <Text style={type.section}>{title}</Text>
       {action ? (
         <Pressable
           onPress={action.onPress}
@@ -88,6 +88,9 @@ export function ToggleRow({
   );
 }
 
+/** Paths and file names keep both ends on one line; descriptions get two lines. */
+const pathLike = (v: string) => /[\\/]|\.\w{2,5}$/.test(v);
+
 export function NavRow({
   label,
   value,
@@ -110,7 +113,11 @@ export function NavRow({
       <View style={styles.grow}>
         <Text style={type.bodyLarge}>{label}</Text>
         {value ? (
-          <Text style={type.bodyMedium} numberOfLines={1} ellipsizeMode="middle">
+          <Text
+            style={type.bodyMedium}
+            numberOfLines={pathLike(value) ? 1 : 2}
+            ellipsizeMode={pathLike(value) ? 'middle' : 'tail'}
+          >
             {value}
           </Text>
         ) : null}
@@ -300,7 +307,7 @@ const styles = StyleSheet.create({
   sectionAction: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   group: {
     backgroundColor: m3.surfaceContainerLow,
-    borderRadius: radius.xl,
+    borderRadius: radius.group,
     overflow: 'hidden',
     paddingVertical: space.xs,
   },

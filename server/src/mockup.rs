@@ -18,16 +18,24 @@ use anyhow::{Context, Result, bail};
 pub const MAX_HTML: usize = 512 * 1024;
 const DEFAULT_SIZE: (u32, u32) = (1280, 800);
 const RENDER_TIMEOUT: Duration = Duration::from_secs(45);
+/// Pictures are drawn at twice their size, so they stay sharp on a phone's
+/// screen and when zoomed in on.
+const PIXEL_RATIO: u32 = 2;
 
 /// Blocks all network access and scripts; only inline styles and data: images.
 pub const CSP: &str =
     "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
 
+/// Put before the model's own styles (which can override it): no stray body
+/// margin, and padding and borders inside widths, so a design sized to the
+/// window fits the window instead of spilling off the right edge.
+pub const RESET: &str = "<style>html,body{margin:0}*,*::before,*::after{box-sizing:border-box}</style>";
+
 /// The page Relay renders: the model's HTML (or SVG) with the content policy
 /// first in <head>, so it applies before anything else loads.
 pub fn prepare(source: &str, svg: bool) -> String {
     let meta = format!(
-        r#"<meta http-equiv="Content-Security-Policy" content="{CSP}"><meta charset="utf-8">"#
+        r#"<meta http-equiv="Content-Security-Policy" content="{CSP}"><meta charset="utf-8">{RESET}"#
     );
     if svg {
         return format!(
@@ -67,7 +75,7 @@ pub fn size_hint(source: &str) -> (u32, u32) {
     let Some(i) = lower.find("relay-size") else {
         return DEFAULT_SIZE;
     };
-    let rest = &lower[i..lower.len().min(i + 120)];
+    let rest = &lower[i..lower.floor_char_boundary(i + 120)];
     let Some(c) = rest.find("content=") else {
         return DEFAULT_SIZE;
     };
@@ -88,6 +96,7 @@ pub fn mockup_id(page: &str, size: (u32, u32)) -> String {
     let mut h = std::hash::DefaultHasher::new();
     page.hash(&mut h);
     size.hash(&mut h);
+    PIXEL_RATIO.hash(&mut h);
     format!("{:016x}{:08x}", h.finish(), page.len() as u32)
 }
 
@@ -154,6 +163,7 @@ pub async fn render(dir: &Path, id: &str, page: &str, size: (u32, u32)) -> Resul
         .arg("--disable-extensions")
         .arg("--hide-scrollbars")
         .arg(format!("--window-size={},{}", size.0, size.1))
+        .arg(format!("--force-device-scale-factor={PIXEL_RATIO}"))
         .arg(format!("--screenshot={}", png.display()))
         .arg(url)
         .stdin(Stdio::null())
@@ -191,6 +201,14 @@ pub async fn render(dir: &Path, id: &str, page: &str, size: (u32, u32)) -> Resul
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn size_hint_survives_wide_characters_after_the_meta() {
+        let src = format!("<meta name=\"relay-size\" content=\"390x844\">{}", "—".repeat(80));
+        assert_eq!(super::size_hint(&src), (390, 844));
+        let src = format!("relay-size{}", "é".repeat(80));
+        assert_eq!(super::size_hint(&src), super::DEFAULT_SIZE);
+    }
+
     use super::*;
 
     #[test]

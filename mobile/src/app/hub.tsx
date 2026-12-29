@@ -63,7 +63,7 @@ export default function HubScreen() {
   const pollDownloads = useCallback(async () => {
     if (!client) return;
     try {
-      const d = (await client.hubDownloads()).downloads.filter((x) => x.repo !== 'move');
+      const d = (await client.hubDownloads()).downloads.filter((x) => x.repo !== 'move' && !x.group);
       setDownloads(d);
       if (d.some((x) => x.state === 'downloading')) timer.current = setTimeout(pollDownloads, 1000);
     } catch {
@@ -367,7 +367,7 @@ const styles = StyleSheet.create({
   },
   hover: { backgroundColor: m3.hover },
   section: { color: m3.onSurfaceVariant, marginTop: space.lg, marginBottom: space.sm, marginLeft: space.xs },
-  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.xl, overflow: 'hidden' },
+  group: { backgroundColor: m3.surfaceContainerLow, borderRadius: radius.group, overflow: 'hidden' },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
