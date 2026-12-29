@@ -187,6 +187,15 @@ pub fn clear_point(rest: &[&Message]) -> Option<i64> {
 /// point only moves when the prompt gets full, so the start of the prompt
 /// stays the same between steps and llama-server can reuse what it read.
 pub fn clear_results(history: &mut [Message], upto: i64) {
+    // The thinking behind those older steps goes too: it's sent back only
+    // for the request being worked on, and on a long one it can take more
+    // room than the results.
+    for m in history
+        .iter_mut()
+        .filter(|m| m.role == "assistant" && m.id <= upto)
+    {
+        m.reasoning = None;
+    }
     for m in history
         .iter_mut()
         .filter(|m| m.role == "tool" && m.id <= upto && m.content.len() > SMALL_RESULT)
@@ -196,7 +205,7 @@ pub fn clear_results(history: &mut [Message], upto: i64) {
             end -= 1;
         }
         m.content = format!(
-            "{}\n[... cleared to save context: {} more characters of this older result. Run the tool again if you need it.]",
+            "{}\n[... cleared to save context: {} more characters of this older result. You have read it: go on from what you learned. If you need one detail again, read just those lines (read_file start_line/end_line) or find it with search_files, not the whole thing.]",
             m.content[..end].trim_end(),
             m.content[end..].chars().count()
         );
@@ -249,6 +258,7 @@ pub fn fresh_cut(rest: &[&Message]) -> Option<usize> {
 /// to what's given inline.
 fn message_bytes(m: &Message, file_chars: usize) -> usize {
     m.content.len()
+        + m.reasoning.as_deref().map_or(0, str::len)
         + m.files
             .iter()
             .map(|f| f.chars.min(file_chars) + 200)
@@ -541,6 +551,38 @@ mod tests {
     }
 
     #[test]
+    fn counts_thinking_when_cutting() {
+        let think = |id| {
+            let mut m = msg(id, "assistant", "ok");
+            m.reasoning = Some("t".repeat(5_000));
+            m
+        };
+        let h = [
+            msg(1, "user", "go"),
+            think(2),
+            think(3),
+            think(4),
+            think(5),
+        ];
+        let rest: Vec<&Message> = h.iter().collect();
+        // Without the thinking all four replies would fit in 10 KB and only
+        // the first would be summarized.
+        assert_eq!(choose_cut(&rest, 10_000, 1000), Some(4));
+    }
+
+    #[test]
+    fn clearing_drops_older_thinking() {
+        let mut a = msg(2, "assistant", "");
+        a.reasoning = Some("old".into());
+        let mut b = msg(4, "assistant", "");
+        b.reasoning = Some("new".into());
+        let mut h = vec![msg(1, "user", "go"), a, msg(3, "tool", "x"), b];
+        clear_results(&mut h, 3);
+        assert!(h[1].reasoning.is_none());
+        assert_eq!(h[3].reasoning.as_deref(), Some("new"));
+    }
+
+    #[test]
     fn clears_older_big_results_only() {
         let big = "r".repeat(5000);
         let mut h: Vec<Message> = (1..=6).map(|i| msg(i, "tool", &big)).collect();
@@ -550,7 +592,7 @@ mod tests {
         let upto = clear_point(&rest);
         assert_eq!(upto, Some(3));
         clear_results(&mut h, 3);
-        assert!(h[..3].iter().all(|m| m.content.len() < 500 && m.content.contains("cleared to save context")));
+        assert!(h[..3].iter().all(|m| m.content.len() < 800 && m.content.contains("cleared to save context")));
         assert!(h[3..6].iter().all(|m| m.content == big));
         assert_eq!(h[6].content, "small");
         // Nothing new to clear once fewer big results are left.

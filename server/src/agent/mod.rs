@@ -1334,6 +1334,13 @@ impl AgentManager {
         // reading layout gives way to plain sentences.
         system.push_str(if voice { VOICE_HINT } else { FORMAT_HINT });
         system.push_str(STUCK_HINT);
+        let has_search = tool_defs.as_array().is_some_and(|a| {
+            a.iter()
+                .any(|d| d.pointer("/function/name").and_then(Value::as_str) == Some("search_files"))
+        });
+        if has_search {
+            system.push_str(SEARCH_HINT);
+        }
         if conf.agent.thinking && conf.agent.brief_thinking {
             system.push_str(BRIEF_THINKING_HINT);
         }
@@ -1945,7 +1952,11 @@ impl AgentManager {
                     changed_files = true;
                 }
                 if !cancel.is_cancelled() && repeats.ran(&call.name, &call.arguments, &output.content) {
-                    output.content.push_str(repeat::SAME_RESULT_NOTE);
+                    output.content.push_str(if call.name == "read_file" {
+                        repeat::SAME_READ_NOTE
+                    } else {
+                        repeat::SAME_RESULT_NOTE
+                    });
                 }
                 if !cancel.is_cancelled() {
                     if let Some(note) = failures.ran(&call.name, &call.arguments, &output.content, output.is_error) {
@@ -3023,6 +3034,11 @@ pub const MCP_HINT: &str = "\n# MCP tools\nTools named <server>__<tool> come fro
 /// Always in the prompt, whatever the user's own instructions say: a model
 /// that keeps finding new ways at something blocked wastes the whole task.
 pub const STUCK_HINT: &str = "\n# When something keeps failing\nIf three different ways of doing the same thing fail, stop trying new ones. Read the errors closely for the reason (a block or warning page, a login, a firewall, something missing), then say what is blocking you and what you need, and go on with the rest of the work.\n";
+
+/// Always in the prompt when search_files is on, whatever the user's own
+/// instructions say: a recursive shell listing of a big folder is slow and
+/// can run into the command timeout.
+pub const SEARCH_HINT: &str = "\n# Finding things\nTo find text in files, or files by name, use search_files: it is fast and skips build output. Don't search with shell commands (Get-ChildItem -Recurse, Select-String, findstr, grep, dir /s). Then read_file just the part you need, with start_line/end_line on big files. Older results in this chat may be shortened to save room; you have already read them, so don't read whole files again.\n";
 
 pub const BRIEF_THINKING_HINT: &str = "\n# Thinking\nKeep your private thinking brief: a few short sentences to plan the next step, then act. Don't draft the answer or re-check things you already know while thinking.\n";
 
