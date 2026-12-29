@@ -242,11 +242,11 @@ fn file_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "run_command",
-                "description": "Run a shell command in the project folder (the shell is named in the system prompt) and return its exit code, stdout and stderr (truncated to 20,000 characters). Use it to build, test and run things; to find text or files, use search_files instead. Non-interactive: commands waiting for input will time out.",
+                "description": "Run a shell command in the project folder (the shell is named in the system prompt) and return its exit code, stdout and stderr (truncated to 20,000 characters). Use it to build, test and run things; to find text or files, use search_files instead. The command can be several lines (a whole script): send the script itself here instead of writing it to a file first, and don't wrap it in another shell (no powershell -Command \"...\"), since it already runs in that shell. Non-interactive: commands waiting for input will time out.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "description": "The command line to run."},
+                        "command": {"type": "string", "description": "The command line, or a script of several lines, to run in the shell."},
                         "timeout_seconds": {"type": "integer", "description": "Kill the command after this many seconds (default set in Relay settings)."}
                     },
                     "required": ["command"]

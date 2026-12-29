@@ -205,7 +205,7 @@ pub fn clear_results(history: &mut [Message], upto: i64) {
             end -= 1;
         }
         m.content = format!(
-            "{}\n[... cleared to save context: {} more characters of this older result. Run the tool again if you need it.]",
+            "{}\n[... cleared to save context: {} more characters of this older result. You have read it: go on from what you learned. If you need one detail again, read just those lines (read_file start_line/end_line) or find it with search_files, not the whole thing.]",
             m.content[..end].trim_end(),
             m.content[end..].chars().count()
         );
@@ -592,7 +592,7 @@ mod tests {
         let upto = clear_point(&rest);
         assert_eq!(upto, Some(3));
         clear_results(&mut h, 3);
-        assert!(h[..3].iter().all(|m| m.content.len() < 500 && m.content.contains("cleared to save context")));
+        assert!(h[..3].iter().all(|m| m.content.len() < 800 && m.content.contains("cleared to save context")));
         assert!(h[3..6].iter().all(|m| m.content == big));
         assert_eq!(h[6].content, "small");
         // Nothing new to clear once fewer big results are left.

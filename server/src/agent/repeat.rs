@@ -21,6 +21,10 @@ pub const MAX_REFUSED: usize = 4;
 /// Added to a result that is the same as the last time this call ran.
 pub const SAME_RESULT_NOTE: &str = "\n\n(Relay: this is the same result this exact call gave last time. Don't run it again: use this result, try something different, or give your answer.)";
 
+/// Added to a read of a file that hasn't changed since the same read earlier
+/// in the task (often after older results were shortened to save room).
+pub const SAME_READ_NOTE: &str = "\n\n(Relay: you already read this, and it hasn't changed since. Go on from what you learned from it; if you need one part again, read just those lines with start_line/end_line instead of the whole file.)";
+
 #[derive(Default)]
 pub struct RepeatGuard {
     calls: HashMap<u64, Seen>,
